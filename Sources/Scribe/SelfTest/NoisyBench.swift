@@ -3,7 +3,7 @@
 //
 // How well do voice detection (VAD) and "who spoke when" (diarization) hold up in a noisy crowd?
 //
-// Test set (built on the fly, nothing big stored in the repo):
+// Software-mixed test set:
 //   • 3 real meetings, AMI ES2004a/b/c, first 300 s each (CC-BY 4.0), same 4 people.
 //   • Crowd noise: 184 s of a busy cafeteria + a university restaurant from the DEMAND noise
 //     database (Tests/noise/README.md has the credit and license).
@@ -12,6 +12,8 @@
 //     Speech loudness is measured only where the reference says someone is talking.
 //   • AMI already has real overlapping speech (people talking at once); we score with it AND
 //     without it, so you can see how much of the error comes from overlap.
+//
+// Real-noise baseline: two distant-mic NOTSOFAR-1 excerpts (Tests/real-noise).
 //
 // What each variant is (all on the same mixed audio):
 //   baseline          Scribe 0.5 as shipped: pyannote Community-1 + WeSpeaker + VBx (Fa 0.2),
@@ -201,6 +203,11 @@ enum NoisyBench {
             "noise_seconds": Double(noise.count) / Double(sr),
             "seconds_per_meeting": seconds,
         ]
+
+        if let directory = RealNoiseBench.fixtureDirectory() {
+            out["real_noise_results"] = try await RealNoiseBench.run(directory: directory)
+            SelfTest.checkpoint(["noisy": out])
+        }
 
         // Models
         let vad = try await VadManager(config: VadConfig(defaultThreshold: 0.75))
