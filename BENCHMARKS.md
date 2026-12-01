@@ -7,6 +7,45 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## I. Scribe 0.8.0 noisy-room baseline — 2026-12-01
+
+Measured before any production speech-pipeline changes in [GitHub Actions run 46767091358](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46767091358)
+at commit `cf72105`. The `macos-26-arm64` runner was a virtual Mac with no Neural Engine, running
+macOS 26.7.2 and Xcode 26.6. Command options: `--suite noisy --variants baseline,dictation`.
+The meeting baseline uses the shipped Auto diarizer (pyannote Community-1, exclusive turns).
+DER includes overlapping reference speech with no collar. Missed speech, false alarm and confusion
+are percentages of reference speaker time.
+
+### Recorded room noise
+
+[NOTSOFAR-1 distant-mic excerpts](Tests/real-noise/README.md), 60 seconds each, from sessions tagged
+for high transient noise. The noise was recorded with the speech. SNR is unknown.
+
+| Excerpt | DER | Missed speech | False alarm | Speaker confusion |
+|---|---:|---:|---:|---:|
+| MTG_30884 | 65.7% | 56.7% | 0.5% | 8.4% |
+| MTG_30921 | 56.0% | 35.5% | 1.1% | 19.4% |
+
+### Software-mixed crowd noise
+
+Meeting rows are per-meeting means across the first 300 seconds of AMI ES2004a/b/c mixed with
+DEMAND. Dictation WER is over 386 reference words in 20 LibriSpeech clips mixed with DEMAND,
+using Parakeet v2 and Silero 0.75. The clean column uses the respective source audio
+without added DEMAND noise.
+
+| Metric | Clean | 10 dB | 5 dB | 0 dB |
+|---|---:|---:|---:|---:|
+| Meeting DER | 18.9% | 31.6% | 50.9% | 69.2% |
+| Meeting missed speech | 11.6% | 17.9% | 35.4% | 61.3% |
+| Meeting false alarm | 5.1% | 8.3% | 6.8% | 3.7% |
+| Meeting speaker confusion | 2.3% | 5.4% | 8.7% | 4.2% |
+| Dictation WER | 2.1% | 0.8% | 2.6% | 8.5% |
+
+Missed speech was the largest component of DER on both recorded excerpts and at all
+software-mixed noise levels. The runner differs from Section H, so differences across
+the two runs do not isolate an app change. The recorded excerpts have different speakers,
+acoustics and overlap from AMI and do not represent calibrated SNR points.
+
 ## H. Noisy room: voice detection, "who spoke when" and names in a crowd (Runner) — 0.6 dev, 2026-11-23/24
 **GitHub Actions macOS runner numbers. Measured on a GitHub Actions `macos-15` runner: `Apple M1 (Virtual)`, 3 cores, 7 GB RAM, macOS 15.8.2,
 Xcode 26.3 — a virtual Mac with no Neural Engine. Not a real Mac, and not a real noisy room:** the noise was
