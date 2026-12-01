@@ -474,6 +474,9 @@ enum NoisyBench {
             do { out["dictation_in_noise"] = try await DictationNoiseBench.run(libriDir: libri, noise: noise, snrs: snrs, vad: vad) }
             catch { out["dictation_in_noise_error"] = "\(error)" }
         }
+        if wanted.contains("nearby_talker"), let libri = SelfTest.argValue("--libri-dir") {
+            out["nearby_talker"] = try await NearbyTalkerBench.run(libriDir: libri)
+        }
         return out
     }
 }

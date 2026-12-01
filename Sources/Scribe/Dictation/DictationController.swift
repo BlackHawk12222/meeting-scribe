@@ -36,7 +36,7 @@ enum Dictation {
     /// isn't loaded yet falls back to Parakeet for this dictation instead of making you wait.
     static func run(samples: [Float], useAI: Bool, removeFillers: Bool, live: Bool = false,
                     session: UUID? = nil, asrOverride: AsrManager? = nil,
-                    engine: DictationEngine? = nil) async throws -> Result {
+                    engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil) async throws -> Result {
         let chosen = engine ?? DictationEngine.current
         var external: (@Sendable ([Float]) async throws -> String)? = nil
         var useWhisper = false
@@ -47,7 +47,7 @@ enum Dictation {
             external = { audio in try await WhisperEngine.shared.transcribe(audio, engine: chosen) }
         }
         let t = try await SpeechEngine.shared.dictate(samples: samples, live: live, session: session,
-                                                      asrOverride: asrOverride, external: external)
+                                                      asrOverride: asrOverride, external: external, enrolledVoice: enrolledVoice)
         let t0 = Date()
         // 0.7.6: learned fix-ups + "Boost my words" first, then the rules (fillers, false starts,
         // numbers, capitals) and your vocabulary list. All < 20 ms.
@@ -117,6 +117,7 @@ final class DictationController: ObservableObject {
     /// Each recording gets a fresh id; audio, live VAD state and the result are tied to it, so
     /// an old recording's text can never be inserted for a new one.
     private var session = UUID()
+    private var sessionEnrolledVoice: [[Float]]?
     private weak var store: Store?
     private weak var recorder: Recorder?
     private var startedAt: Date?
@@ -257,8 +258,11 @@ final class DictationController: ObservableObject {
         liveFeed = continuation
         session = UUID()
         let mySession = session
+        sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice,
+                                                               person: store?.myPerson)
+        let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
         liveConsumer = Task.detached(priority: .userInitiated) {
-            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: !DictationEngine.current.isWhisper)
+            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts)
             for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
         }
         mic.start { [weak self] error in
@@ -321,6 +325,8 @@ final class DictationController: ObservableObject {
         if DictationSettings.sounds { NSSound(named: "Pop")?.play() }
         let released = Date()
         let mySession = session
+        let enrolledVoice = sessionEnrolledVoice
+        sessionEnrolledVoice = nil
         Task {
             // Keep listening 150 ms after you let go, so the last sound isn't cut off.
             // Tachys: skipped when you had already stopped talking (≥ 0.4 s of quiet at the end).
@@ -350,7 +356,7 @@ final class DictationController: ObservableObject {
                 let style = DictationStyle.current
                 let r = try await Dictation.run(samples: samples, useAI: style.useAI,
                                                 removeFillers: style.removeFillers, live: true,
-                                                session: mySession)
+                                                session: mySession, enrolledVoice: enrolledVoice)
                 guard mySession == session else { return }      // a newer recording started: drop this one
                 let finalText = style.finish(cleaned: r.text, raw: r.heard)
                 guard !finalText.isEmpty else {

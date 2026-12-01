@@ -440,7 +440,7 @@ actor SpeechEngine {
     /// live results, glue, pad to 1 s). Used for the speculative pass; dictate() builds the same.
     private func tachysInput(_ samples: [Float], results: [VadResult], config: VadSegmentationConfig) async -> [Float] {
         var segments: [VadSegment] = []
-        if let vad, Double(samples.count) / 16_000 >= Self.skipVadBelowSeconds {
+        if let vad, enrolledVoice != nil || audioSeconds >= Self.skipVadBelowSeconds {
             let chunk = VadManager.chunkSize
             let n = (samples.count + chunk - 1) / chunk
             guard results.count >= n else { return [] }
@@ -509,7 +509,8 @@ actor SpeechEngine {
     /// then everything is always ONE pass (no early sentences) and the vocabulary helper is skipped.
     func dictate(samples rawSamples: [Float], live requestedLive: Bool = false, session: UUID? = nil,
                  asrOverride: AsrManager? = nil,
-                 external: (@Sendable ([Float]) async throws -> String)? = nil) async throws -> DictationTranscript {
+                 external: (@Sendable ([Float]) async throws -> String)? = nil,
+                 enrolledVoice: [[Float]]? = nil) async throws -> DictationTranscript {
         var samples = rawSamples        // Tachys may end it 0.4 s after the last voice (below)
         let resolvedAsr = asrOverride ?? dictationAsr
         guard external != nil || resolvedAsr != nil else { throw EngineError.notReady }
@@ -518,7 +519,12 @@ actor SpeechEngine {
         let audioSeconds = Double(samples.count) / 16_000
         let signpost = Perf.signposter.beginInterval("dictate")
         defer { Perf.signposter.endInterval("dictate", signpost) }
-        let config = live ? liveConfig : Self.segmentation()
+        var config = live ? liveConfig : Self.segmentation()
+        if enrolledVoice != nil {
+            // A shorter pause gives the voice filter a chance to score a change of talker.
+            config.minSilenceDuration = 0.5
+            config.speechPadding = 0.15
+        }
 
         // 1) Find the speech with Silero VAD (like Handy does). Less audio = faster, and the
         //    model can't "hear" words in background hiss. Pauses are squeezed to ~0.3 s.
@@ -526,7 +532,7 @@ actor SpeechEngine {
         while liveDraining { try? await Task.sleep(nanoseconds: 2_000_000) }   // let the queue finish
         // Tachys: catch the live VAD up on every slice (short clips too), then end the input 0.4 s
         // after the last voice, exactly as the speculative pass did (TachysEngine.swift).
-        let useTachys = external == nil && live && liveActive && tachys.active
+        let useTachys = enrolledVoice == nil && external == nil && live && liveActive && tachys.active
         var tachysMode = "off"
         if useTachys, let vad {
             tachysReleasing = true
@@ -565,17 +571,28 @@ actor SpeechEngine {
                 vadMode = "single pass"
             }
         }
-        var parts: [(start: Int, audio: [Float])] = []
+        var parts: [DictationVoiceFilter.Chunk] = []
         for seg in segments {
             let a = max(0, min(seg.startSample(sampleRate: 16_000), samples.count))
             let b = max(a, min(seg.endSample(sampleRate: 16_000), samples.count))
             if b > a { parts.append((start: a, audio: Array(samples[a..<b]))) }
         }
+        if let enrolledVoice, !parts.isEmpty {
+            parts = await DictationVoiceFilter.filter(parts, samples: samples, enrolled: enrolledVoice) { audio, spans in
+                try await self.embedSpans(samples: audio, spans: spans)
+            }
+            vadMode += " + enrolled voice"
+            if parts.isEmpty {
+                liveVadCancel()
+                return DictationTranscript(text: "", audioSeconds: audioSeconds, speechSeconds: 0,
+                                           vadSeconds: Date().timeIntervalSince(t0), asrSeconds: 0, vadMode: vadMode)
+            }
+        }
         let speechSamples = parts.reduce(0) { $0 + $1.audio.count }
 
         // Long dictation (> 25 s of speech) with sentences already transcribed while talking:
         // reuse them, transcribe only the tail, and join without fake sentence breaks.
-        if external == nil, let dictationAsr = resolvedAsr,
+        if enrolledVoice == nil, external == nil, let dictationAsr = resolvedAsr,
            live, liveActive, !liveEarly.isEmpty, (liveEarly.last?.end ?? 0) < samples.count,
            Double(speechSamples) / 16_000 > Self.singlePassMaxSpeechSeconds {
             let early = liveEarly

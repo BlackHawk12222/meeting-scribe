@@ -226,6 +226,8 @@ struct CardNote: View {
 // MARK: - Dictation
 
 struct DictationSettingsTab: View {
+    @EnvironmentObject var store: Store
+    @AppStorage(DictationSettings.onlyMyVoiceKey) private var onlyMyVoice = false
     @EnvironmentObject var dictation: DictationController
     @AppStorage("holdKey") private var holdKey = HoldKey.rightOption.rawValue
     @AppStorage("dictationMode") private var mode = DictationMode.both.rawValue
@@ -274,6 +276,12 @@ struct DictationSettingsTab: View {
                     NightPicker(selection: $micDevice, options: micOptions)
                 }
                 .onAppear { mics = MicDevices.inputs() }
+                NightDivider()
+                ToggleRow(title: "Only my voice",
+                          detail: store.myVoiceEnrolled ? "Skip speech chunks that clearly differ from your enrolled voice"
+                              : "Set up My voice in Settings › Meetings",
+                          isOn: Binding(get: { store.myVoiceEnrolled && onlyMyVoice }, set: { onlyMyVoice = $0 }))
+                    .disabled(!store.myVoiceEnrolled)
             }
             SettingsCard(title: "Shortcuts", footer: "Press Esc while talking to cancel. A quick tap of the hold key does nothing, and so does using it in a shortcut like ⌥←.") {
                 SettingRow(title: "Dictation shortcut", detail: "Hold to talk, release to paste where your cursor is") {

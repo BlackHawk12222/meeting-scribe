@@ -1,7 +1,40 @@
 import Foundation
 
 enum SelfTest080 {
-    static func run() -> ([String: Any], [String]) {
+    static func run() async -> ([String: Any], [String]) {
+        var (report, failures) = realNoiseChecks()
+        let enrolled: [[Float]] = [[1, 0]]
+        let own = DictationVoiceFilter.Chunk(start: 0, audio: [Float](repeating: 1, count: 24_000))
+        let other = DictationVoiceFilter.Chunk(start: 32_000, audio: [Float](repeating: 1, count: 24_000))
+        let short = DictationVoiceFilter.Chunk(start: 60_000, audio: [1])
+        let chunks = [own, other, short]
+        let kept = await DictationVoiceFilter.filter(chunks, samples: [], enrolled: enrolled) { _, _ in [[1, 0], [0, 1]] }
+        let fallback = await DictationVoiceFilter.filter(chunks, samples: [], enrolled: enrolled) { _, _ in [] }
+        let sample = VoiceSample(vector: [1, 0], meetingID: nil, clusterKey: "enroll:test", addedAt: Date())
+        let person = Person(name: "Robin Vale", samples: [sample])
+        let passed = [
+            "keeps_own_and_short": kept.map(\.start) == [own.start, short.start],
+            "missing_embeddings_keep_audio": fallback.count == chunks.count,
+            "missing_voice_disables_gate": DictationVoiceFilter.enrollment(enabled: true, person: nil) == nil,
+            "opt_in_required": DictationVoiceFilter.enrollment(enabled: false, person: person) == nil,
+            "enrolled_voice_selected": DictationVoiceFilter.enrollment(enabled: true, person: person) == enrolled,
+            "invalid_embedding_kept": !DictationVoiceFilter.rejects([0, 0], enrolled: enrolled),
+            "ambiguous_embedding_kept": !DictationVoiceFilter.rejects([0.3, 0.954], enrolled: enrolled),
+            "mix_places_quieter_voice": {
+                let mixed = NearbyTalkerBench.mix(primary: [0.5], background: [0.5], backgroundStart: 1)
+                return mixed[8_000] == 0.5 && abs(mixed[8_001] - 0.19905) < 0.0001
+            }(),
+        ]
+        report["dictation_voice_filter"] = passed
+        failures += passed.filter { !$0.value }.keys.sorted().map { "Only my voice: \($0)" }
+        if let dir = SelfTest.argValue("--libri-dir") {
+            do { report["nearby_talker"] = try await NearbyTalkerBench.run(libriDir: dir) }
+            catch { failures.append("Nearby-talker benchmark failed: \(error.localizedDescription)") }
+        }
+        return (report, failures)
+    }
+
+    private static func realNoiseChecks() -> ([String: Any], [String]) {
         guard let directory = RealNoiseBench.fixtureDirectory() else {
             return (["real_noise_fixtures": "skipped (pass --real-noise-dir)"], [])
         }

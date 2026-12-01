@@ -104,6 +104,9 @@ struct Shortcut: Equatable {
 enum DictationSettings {
     static var defaults: UserDefaults { .standard }
 
+    static let onlyMyVoiceKey = "dictationOnlyMyVoice"
+    static var onlyMyVoice: Bool { defaults.bool(forKey: onlyMyVoiceKey) }
+
     static var holdKey: HoldKey { HoldKey(rawValue: defaults.string(forKey: "holdKey") ?? "") ?? .rightOption }
     static var mode: DictationMode { DictationMode(rawValue: defaults.string(forKey: "dictationMode") ?? "") ?? .both }
     static var aiCleanup: Bool { defaults.object(forKey: "aiCleanup") as? Bool ?? true }
