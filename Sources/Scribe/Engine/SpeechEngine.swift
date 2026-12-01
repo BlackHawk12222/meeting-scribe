@@ -440,7 +440,7 @@ actor SpeechEngine {
     /// live results, glue, pad to 1 s). Used for the speculative pass; dictate() builds the same.
     private func tachysInput(_ samples: [Float], results: [VadResult], config: VadSegmentationConfig) async -> [Float] {
         var segments: [VadSegment] = []
-        if let vad, enrolledVoice != nil || audioSeconds >= Self.skipVadBelowSeconds {
+        if let vad, Double(samples.count) / 16_000 >= Self.skipVadBelowSeconds {
             let chunk = VadManager.chunkSize
             let n = (samples.count + chunk - 1) / chunk
             guard results.count >= n else { return [] }
@@ -554,7 +554,7 @@ actor SpeechEngine {
         var speech = samples
         var vadMode = "skipped (short clip)"
         var segments: [VadSegment] = []
-        if let vad, Double(samples.count) / 16_000 >= Self.skipVadBelowSeconds {
+        if let vad, enrolledVoice != nil || Double(samples.count) / 16_000 >= Self.skipVadBelowSeconds {
             let chunk = VadManager.chunkSize
             let n = (samples.count + chunk - 1) / chunk
             if live, liveActive, liveResults.count * chunk <= samples.count || (useTachys && liveResults.count >= n) {
