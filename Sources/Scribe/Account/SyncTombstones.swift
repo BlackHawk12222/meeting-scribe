@@ -86,7 +86,7 @@ struct SyncTombstones: Codable, Equatable {
         let t = now.timeIntervalSince1970
         for k in kinds {
             let current = keys(k, defaults: defaults)
-            guard let before = defaults.stringArray(forKey: snapshotKey(k)).map { Set($0) } else { continue }   // first sync: nothing to compare
+            guard let before = (defaults.stringArray(forKey: snapshotKey(k)).map { Set($0) }) else { continue }   // first sync: nothing to compare
             var tomb = load(k, defaults: defaults)
             for gone in before.subtracting(current) { tomb.deleted[gone] = t }
             for added in current.subtracting(before) { tomb.revived[added] = t }
