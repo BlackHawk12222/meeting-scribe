@@ -7,6 +7,53 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## N. Scribe 0.8.1 fixes: words first on Auto, call voices — 2026-12-01
+
+**Words first on Auto** (`Audio/NoiseMeter.swift` RoomNoise, `Engine/WordsFirst.swift`).
+[Noisy run 46808403371](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46808403371)
+(commit `04b4ae8`, options `--suite noisy --variants baseline,words_first`) on a GitHub Actions
+`macos-26-arm64` runner: Apple M1 (Virtual), no Neural Engine, macOS 26.7.2, Xcode 26.6. Same data
+and scoring as §I/§L. The run measured the two recorded NOTSOFAR clips and all four AMI ES2004a
+conditions, then stopped: the AMI mirror answered HTTP 503 for ES2004b (4 tries), so **ES2004b and
+ES2004c were not measured** and the rows below are ES2004a only, not the 3-meeting means of §I/§L.
+
+The rule: 100 ms frames of the whole recording; the 10th percentile is the room, the 90th the
+talkers; their gap ("spread") is a gain-independent SNR estimate. Spread below 25 dB = loud, and
+Auto then runs words first (tight + voice, as the On setting does); otherwise Auto changes nothing.
+
+| Clip | Spread | Auto decided | Baseline DER (miss / FA / conf) | Auto DER (miss / FA / conf) |
+|---|---:|---|---:|---:|
+| MTG_30884 (real noise) | 18.1 dB | on | 65.7% (56.7 / 0.5 / 8.4) | 63.6% (54.0 / 0.5 / 9.1) |
+| MTG_30921 (real noise) | 18.9 dB | on | 56.0% (35.5 / 1.1 / 19.4) | 50.7% (29.7 / 1.6 / 19.4) |
+| ES2004a clean | 34.3 dB | off | 19.2% (14.0 / 3.5 / 1.7) | 19.2% (identical) |
+| ES2004a + crowd 10 dB | 12.2 dB | on | 31.9% (17.9 / 7.8 / 6.2) | 32.5% (17.3 / 9.0 / 6.2) |
+| ES2004a + crowd 5 dB | 8.5 dB | on | 47.1% (32.9 / 6.1 / 8.1) | 47.9% (32.9 / 6.9 / 8.1) |
+| ES2004a + crowd 0 dB | 6.1 dB | on | 83.1% (78.9 / 1.8 / 2.5) | 83.9% (78.3 / 2.5 / 3.1) |
+
+The NOTSOFAR baselines match §I exactly. The ES2004a baseline rows are that meeting's own numbers
+(the 18.9% of §I is the mean of ES2004a/b/c). On clean ES2004a, Auto measured "not loud" and the
+result is the baseline itself; the clean ES2004b/c spreads were not measured in this run. On the
+recorded rooms Auto gains 2.1 and 5.3 points (same as §L tight + emb). On the software-mixed crowd
+it costs 0.6–0.8 points (more false alarm than missed speech recovered), as in §L.
+Sandbox check of the same estimator in Python on the same files: clean ES2004a 34.3 dB, mixes
+12.2 / 8.5 / 6.1 dB, NOTSOFAR 18.1 / 19.0 dB (matches).
+
+**Decision:** "Catch more speech in noisy rooms" is now Auto / On / Off, **Auto by default**. Auto
+leaves clean meetings exactly as before (measured on ES2004a only) and turns on in loud recordings,
+where it helped the two real noisy rooms and slightly hurt the synthetic crowd mixes. An old "on"
+from 0.8.0 stays On. Not measured: ES2004b/c (mirror down), a real Mac microphone, and how often a
+quiet real meeting falls under 25 dB.
+
+**Call voices** (`Engine/CallSplit.swift`). [Targeted run 46806959333](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46806959333)
+(commit `16e2499`, same runner type), the §M software call fixture (two LibriSpeech voices on the
+call track, AMI room 0–90 s). The call track alone gave 3 voices, as in §M: S3 = 13.2 s of one real
+voice, S2 = 5.8 s of the other, and S1 = 5.7 s that mixed both (3.8 s + 1.9 s). Mean-embedding
+cosines: S1–S2 0.556, S1–S3 0.560, S2–S3 −0.017. 0.8.1 merges call voices with cosine ≥ 0.5 (and
+folds any call voice under 3 s into the closest one): 3 → 2 call voices. Merging S1 whole left
+3.8 s of the wrong voice in one cluster (purity 0.80), so the merged-away voice's turns are now
+re-embedded one by one and given to the kept voice they match best; the result of that step is in
+the targeted run that published 0.8.1 (see the release). Software mix, not a real call.
+
 ## M. Scribe 0.8.0 room vs call, too-loud warning, unsure words — 2026-12-01
 
 [Targeted run 46796688061](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46796688061)
