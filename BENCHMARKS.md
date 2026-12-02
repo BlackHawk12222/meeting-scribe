@@ -7,6 +7,36 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## M. Scribe 0.8.0 room vs call, too-loud warning, unsure words — 2026-12-01
+
+[Targeted run 46796688061](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46796688061)
+tested commit `c3fb4b7` on a GitHub Actions `macos-26-arm64` runner (Apple M1 Virtual, no Neural
+Engine, macOS 26.7.2, Xcode 26.6). All targeted checks passed.
+
+**Room vs call** (`Engine/CallSplit.swift`). Software mix, not a real call: AMI ES2004a 0–90 s as
+the room, four LibriSpeech clips from two voices on the call track (same RMS as the room), summed
+as Recorder does. Room = mix minus call track; both diarized separately, then merged.
+
+| Measure | Value |
+|---|---:|
+| Call speech time labeled with a call voice | 88.1% |
+| Call-voice time outside the call speech | 0.0% |
+| Voices found: room / call (call truth: 2; room truth for 0–90 s not checked) | 3 / 3 |
+| Separate diarization time (both tracks, 90 s) | 3.9 s |
+| Single pass over the mix: voices / voices mixing room and call turns | 6 / 0 |
+
+The single pass did not merge a call voice with a room voice on this fixture either, so this run
+shows the split works and marks call voices; it does not show a merge it prevented. The call was
+over-split (2 real voices → 3). Not tested: a real call through the system-audio tap, speaker
+echo into the mic, or headphones.
+
+**Too loud** (`Audio/NoiseMeter.swift`): rule checks only, with synthetic level sequences
+(quiet room, crowd 6 dB under the voice, close mic, recovery, too little history). The −40 dBFS
+floor and 15 dB margin are not calibrated on a real Mac microphone yet.
+
+**Unsure words**: words below confidence 0.5 are drawn lighter; §L gives the measured share of
+such words per noise level. Rendering was not checked in screenshots in this run.
+
 ## L. Scribe 0.8.0 "Words first" for meetings — 2026-12-01
 
 [Noisy run 46791762702](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46791762702)
