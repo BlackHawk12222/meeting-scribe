@@ -1,0 +1,144 @@
+{
+ "groups": [
+  {
+   "title": "Speech models",
+   "items": [
+    {
+     "name": "NVIDIA Parakeet TDT 0.6B v2",
+     "version": "int8 ONNX (sherpa-onnx export)",
+     "license": "CC BY 4.0",
+     "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+     "file": "CC-BY-4.0.txt",
+     "note": "Speech recognition. Downloaded on first run; quantized to int8 and converted to ONNX by the sherpa-onnx project, not modified by Scribe."
+    },
+    {
+     "name": "pyannote segmentation 3.0",
+     "version": "int8 ONNX (sherpa-onnx export)",
+     "license": "MIT",
+     "url": "https://huggingface.co/pyannote/segmentation-3.0",
+     "file": "pyannote-segmentation-MIT.txt",
+     "note": "Finds where each voice speaks in a meeting. Copyright (c) 2022 CNRS."
+    },
+    {
+     "name": "NVIDIA NeMo TitaNet small",
+     "version": "ONNX (sherpa-onnx export)",
+     "license": "CC BY 4.0",
+     "url": "https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small",
+     "file": "CC-BY-4.0.txt",
+     "note": "Voice fingerprints used to tell speakers apart. Not modified by Scribe."
+    }
+   ]
+  },
+  {
+   "title": "Open-source code",
+   "items": [
+    {
+     "name": "sherpa-onnx",
+     "dist": "sherpa-onnx",
+     "license": "Apache 2.0",
+     "url": "https://github.com/k2-fsa/sherpa-onnx",
+     "file": "Apache-2.0.txt"
+    },
+    {
+     "name": "ONNX Runtime",
+     "license": "MIT",
+     "url": "https://github.com/microsoft/onnxruntime",
+     "file": "onnxruntime-MIT.txt",
+     "note": "Bundled inside sherpa-onnx."
+    },
+    {
+     "name": "Qt for Python (PySide6) and Qt",
+     "dist": "PySide6-Essentials",
+     "license": "LGPL 3.0",
+     "url": "https://www.qt.io/qt-for-python",
+     "file": "LGPL-3.0.txt",
+     "note": "Unmodified, dynamically linked libraries in the _internal folder; you can replace them. The LGPL builds on the GPL 3.0, included as GPL-3.0.txt."
+    },
+    {
+     "name": "pynput",
+     "dist": "pynput",
+     "license": "LGPL 3.0",
+     "url": "https://github.com/moses-palmer/pynput",
+     "file": "LGPL-3.0.txt",
+     "note": "Keyboard hook. Included as an unmodified Python package you can replace."
+    },
+    {
+     "name": "GPL 3.0 (referenced by the LGPL)",
+     "license": "GPL 3.0",
+     "url": "https://www.gnu.org/licenses/gpl-3.0.html",
+     "file": "GPL-3.0.txt"
+    },
+    {
+     "name": "Python",
+     "license": "PSF",
+     "url": "https://www.python.org",
+     "file": "PSF-Python.txt"
+    },
+    {
+     "name": "NumPy",
+     "dist": "numpy",
+     "license": "BSD 3-Clause",
+     "url": "https://numpy.org",
+     "file": "numpy-BSD.txt"
+    },
+    {
+     "name": "python-sounddevice",
+     "dist": "sounddevice",
+     "license": "MIT",
+     "url": "https://github.com/spatialaudio/python-sounddevice",
+     "file": "sounddevice-MIT.txt"
+    },
+    {
+     "name": "PortAudio",
+     "license": "MIT",
+     "url": "https://www.portaudio.com",
+     "file": "portaudio-MIT.txt"
+    },
+    {
+     "name": "SoundCard",
+     "dist": "soundcard",
+     "license": "BSD 3-Clause",
+     "url": "https://github.com/bastibe/SoundCard",
+     "file": "soundcard-BSD.txt",
+     "note": "System audio (WASAPI loopback) for meetings."
+    },
+    {
+     "name": "cffi",
+     "dist": "cffi",
+     "license": "MIT",
+     "url": "https://github.com/python-cffi/cffi",
+     "file": "cffi-MIT.txt"
+    },
+    {
+     "name": "pycparser",
+     "dist": "pycparser",
+     "license": "BSD 3-Clause",
+     "url": "https://github.com/eliben/pycparser",
+     "file": "pycparser-BSD.txt"
+    }
+   ]
+  },
+  {
+   "title": "Fonts and design",
+   "items": [
+    {
+     "name": "Segoe UI",
+     "license": "Windows system font",
+     "note": "Used from Windows; not bundled."
+    }
+   ]
+  },
+  {
+   "title": "Other",
+   "items": [
+    {
+     "name": "english-words word list (dwyl)",
+     "license": "Unlicense",
+     "url": "https://github.com/dwyl/english-words",
+     "file": "Unlicense-english-words.txt",
+     "note": "Keeps Boost my words from changing real English words."
+    }
+   ]
+  }
+ ]
+}

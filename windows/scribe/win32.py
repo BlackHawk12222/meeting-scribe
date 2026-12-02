@@ -1,4 +1,5 @@
-"""Small Win32 helpers through ctypes: clipboard, Ctrl+V, no-activate windows, single instance."""
+"""Small Win32 helpers through ctypes: clipboard, Ctrl+V / typing, no-activate windows, single instance,
+foreground app, privilege checks (all per-user; nothing here needs or asks for admin rights)."""
 
 from __future__ import annotations
 
@@ -202,12 +203,11 @@ WS_EX_TOPMOST = 0x00000008
 WS_EX_NOACTIVATE = 0x08000000
 
 
-def make_no_activate(tk_window) -> None:
-    """Keep a Tk window from ever taking keyboard focus (so the paste goes to the user's app)."""
-    if not IS_WINDOWS:
+def make_no_activate(hwnd: int) -> None:
+    """Keep a window from ever taking keyboard focus (so the paste goes to the user's app)."""
+    if not IS_WINDOWS or not hwnd:
         return
     try:
-        hwnd = user32.GetParent(tk_window.winfo_id()) or tk_window.winfo_id()
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST)
     except Exception:  # noqa: BLE001
@@ -236,3 +236,251 @@ def single_instance(name: str = "Local\\ScribeWindowsDictation") -> bool:
         return True
     _mutex = kernel32.CreateMutexW(None, False, name)
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
+# ---- typing as Unicode keystrokes (fallback for apps that block paste) ------------------------
+
+KEYEVENTF_UNICODE = 0x0004
+
+
+def send_unicode_text(text: str) -> int:
+    """Type text with SendInput KEYEVENTF_UNICODE. Returns the number of events sent."""
+    if not IS_WINDOWS or not text:
+        return 0
+    data = text.replace("\r\n", "\n").replace("\n", "\r").encode("utf-16-le")
+    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    events = []
+    for u in units:
+        for up in (False, True):
+            i = INPUT()
+            i.type = INPUT_KEYBOARD
+            i.u.ki = KEYBDINPUT(0, u, KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0), 0, 0)
+            events.append(i)
+    sent = 0
+    for k in range(0, len(events), 64):
+        chunk = events[k:k + 64]
+        arr = (INPUT * len(chunk))(*chunk)
+        sent += user32.SendInput(len(chunk), arr, ctypes.sizeof(INPUT))
+        time.sleep(0.002)
+    return sent
+
+
+# ---- foreground app (for "Pasted into <App>" and history) and privilege checks ---------------
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TokenElevation = 20
+TokenIntegrityLevel = 25
+
+FRIENDLY_APPS = {
+    "chrome": "Chrome", "msedge": "Edge", "firefox": "Firefox", "brave": "Brave", "opera": "Opera",
+    "winword": "Word", "excel": "Excel", "powerpnt": "PowerPoint", "outlook": "Outlook", "onenote": "OneNote",
+    "notepad": "Notepad", "code": "VS Code", "slack": "Slack", "teams": "Teams", "ms-teams": "Teams",
+    "discord": "Discord", "notion": "Notion", "explorer": "Explorer", "windowsterminal": "Terminal",
+    "cmd": "Command Prompt", "powershell": "PowerShell", "pwsh": "PowerShell", "obsidian": "Obsidian",
+    "thunderbird": "Thunderbird", "wordpad": "WordPad", "zoom": "Zoom", "whatsapp": "WhatsApp",
+}
+
+
+def _process_path(pid: int) -> str:
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def foreground_app() -> tuple[str, int]:
+    """(friendly app name, pid) of the window that has focus."""
+    if not IS_WINDOWS:
+        return "", 0
+    try:
+        hwnd = user32.GetForegroundWindow()
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        path = _process_path(pid.value)
+        stem = path.replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[0] if path else ""
+        if not stem:
+            return "", pid.value
+        return FRIENDLY_APPS.get(stem.lower(), stem[:1].upper() + stem[1:]), pid.value
+    except Exception:  # noqa: BLE001
+        return "", 0
+
+
+def _token_info(token, cls: int, size: int = 64):
+    buf = ctypes.create_string_buffer(size)
+    ret = wintypes.DWORD(0)
+    if not advapi32.GetTokenInformation(token, cls, buf, size, ctypes.byref(ret)):
+        return None
+    return buf
+
+
+def _process_token(pid: int | None):
+    if pid is None:
+        h = kernel32.GetCurrentProcess()
+        close = False
+    else:
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        close = True
+        if not h:
+            return None, None
+    tok = wintypes.HANDLE()
+    ok = advapi32.OpenProcessToken(h, TOKEN_QUERY, ctypes.byref(tok))
+    if close:
+        kernel32.CloseHandle(h)
+    return (tok if ok else None), True
+
+
+def integrity_level(pid: int | None = None) -> int | None:
+    """Mandatory integrity RID: 0x2000 medium, 0x3000 high (elevated), 0x4000 system. None = unknown."""
+    if not IS_WINDOWS:
+        return None
+    tok, _ = _process_token(pid)
+    if not tok:
+        return None
+    try:
+        buf = _token_info(tok, TokenIntegrityLevel, 256)
+        if buf is None:
+            return None
+        psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        count = ctypes.cast(advapi32.GetSidSubAuthorityCount(psid), ctypes.POINTER(ctypes.c_ubyte))[0]
+        rid = ctypes.cast(advapi32.GetSidSubAuthority(psid, count - 1), ctypes.POINTER(wintypes.DWORD))[0]
+        return int(rid)
+    finally:
+        kernel32.CloseHandle(tok)
+
+
+def is_elevated(pid: int | None = None) -> bool | None:
+    if not IS_WINDOWS:
+        return None
+    tok, _ = _process_token(pid)
+    if not tok:
+        return None
+    try:
+        buf = _token_info(tok, TokenElevation, 4)
+        return None if buf is None else bool(int.from_bytes(buf.raw[:4], "little"))
+    finally:
+        kernel32.CloseHandle(tok)
+
+
+def is_user_admin() -> bool:
+    """True only if this process has an enabled Administrators group (an elevated admin)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def paste_blocked_for(pid: int) -> bool:
+    """Windows (UIPI) drops our keystrokes into a window of a higher integrity level, such as an
+    app running as administrator. A non-admin Scribe can't change that; we leave the text on the
+    clipboard instead and say so."""
+    if not IS_WINDOWS or not pid:
+        return False
+    mine = integrity_level(None) or 0x2000
+    theirs = integrity_level(pid)
+    if theirs is None:
+        # Can't even read it: usually an elevated or protected process.
+        return True
+    return theirs > mine
+
+
+# ---- start at login (per user: HKCU\Software\Microsoft\Windows\CurrentVersion\Run) ---------
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def run_at_login_get(name: str = "Scribe") -> str | None:
+    if not IS_WINDOWS:
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+
+
+def run_at_login_set(enabled: bool, command: str, name: str = "Scribe") -> bool:
+    if not IS_WINDOWS:
+        return False
+    import winreg
+
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+            if enabled:
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    winreg.DeleteValue(k, name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        log.exception("could not change the Run key")
+        return False
+
+
+def exe_command(extra: str = "--background") -> str:
+    """Command line that starts this copy of Scribe (frozen exe or python from source)."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" {extra}'.strip()
+    import os
+
+    script = os.path.abspath(sys.argv[0])
+    pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    return f'"{pyw}" "{script}" {extra}'.strip()
+
+
+# ---- keyboard layout -----------------------------------------------------------------------
+
+
+def layout_has_altgr() -> bool:
+    """True if the current keyboard layout types characters with AltGr (Ctrl+Alt+key)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        hkl = user32.GetKeyboardLayout(0)
+        for ch in "@€{[]}\\|~#$áéíóú":
+            r = user32.VkKeyScanExW(ord(ch), hkl)
+            if r != -1 and r != 0xFFFF and ((r >> 8) & 0x06) == 0x06:  # Ctrl+Alt
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+if IS_WINDOWS:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                     ctypes.POINTER(wintypes.DWORD)]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.c_void_p
+    advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    advapi32.GetSidSubAuthority.restype = ctypes.c_void_p
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+    user32.GetKeyboardLayout.restype = ctypes.c_void_p
+    user32.VkKeyScanExW.argtypes = [wintypes.WCHAR, ctypes.c_void_p]
+    user32.VkKeyScanExW.restype = ctypes.c_short
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT

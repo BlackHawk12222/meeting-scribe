@@ -1,18 +1,22 @@
-"""Scribe for Windows: entry point and the dictation loop.
+"""Scribe for Windows: entry point and the app controller.
 
 Threads:
-    main        Tk event loop (capsule, windows). Everything that touches Tk runs here.
-    hook        pynput keyboard hook; only posts "down"/"up" to the queue.
-    tray        pystray icon; menu clicks post to the queue.
-    worker      model download / load, and each transcription.
+    main     Qt event loop (main window, capsule, tray). Everything that touches widgets runs here.
+    hook     pynput low-level keyboard hook (user mode); only emits a signal.
+    workers  model download / load, each transcription, meeting processing, update checks.
+Workers talk to the main thread only through Qt signals (queued across threads).
+
+Nothing here needs or asks for administrator rights: files go to %LOCALAPPDATA%\\Scribe, start-at-
+login is HKCU\\...\\Run, the keyboard hook and audio capture are per-user APIs, updates are swapped
+by a cmd script running as the user.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
-import queue
 import sys
 import threading
 import time
@@ -20,175 +24,321 @@ import traceback
 from pathlib import Path
 
 from . import APP_NAME, __version__, win32
-from .config import Settings, models_dir, setup_logging
-from .model import Transcriber, ensure_model, read_wav
+from .config import (Settings, app_dir, meetings_dir, models_dir, resource_path, setup_logging,
+                     speaker_models_dir, updates_dir)
+from .model import Transcriber, ensure_model, is_installed, model_path, read_wav
 
 log = logging.getLogger("scribe")
 
-ABOUT_TEXT = f"""Scribe for Windows {__version__} (preview)
 
-Hold your dictation key, speak, and let go. Your words are typed where your cursor is.
-Speech recognition runs entirely on this PC; no audio leaves it.
+def _qt():
+    from PySide6 import QtCore, QtGui, QtWidgets
 
-Speech model: NVIDIA Parakeet TDT 0.6B v2, licensed CC BY 4.0
-(https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), int8 ONNX export by the sherpa-onnx project.
-Speech engine: sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx), Apache License 2.0.
-Full notices: NOTICE.txt in the Scribe folder."""
+    return QtCore, QtGui, QtWidgets
 
 
-def make_tray_image():
-    from PIL import Image, ImageDraw
+def load_fonts():
+    from PySide6.QtGui import QFontDatabase
 
-    s = 64
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, s - 2, s - 2), fill=(12, 12, 14, 255), outline=(70, 70, 74, 255), width=2)
-    for i, h in enumerate((14, 26, 36, 26, 14)):
-        x = 15 + i * 8
-        d.rounded_rectangle((x, s / 2 - h / 2, x + 4, s / 2 + h / 2), radius=2, fill=(255, 255, 255, 255))
-    return img
+    f = resource_path("fonts/extra.ttf")  # none bundled; Segoe UI comes with Windows
+    if f.exists():
+        QFontDatabase.addApplicationFont(str(f))
 
 
-class ScribeApp:
-    def __init__(self):
-        import tkinter as tk
+def app_icon():
+    from PySide6.QtGui import QIcon
 
-        from .recorder import Recorder
-        from .ui import Capsule
+    p = resource_path("Scribe.ico")
+    return QIcon(str(p)) if p.exists() else QIcon()
 
+
+class Controller:
+    """Owns the state; the UI pages call into it."""
+
+    def __init__(self, qapp, test_opts: dict | None = None):
+        QtCore, QtGui, QtWidgets = _qt()
+        from .history import History
+        from .meetings import MeetingStore
+        from .recorder import FileRecorder, Recorder
+        from .ui.capsule import Capsule
+
+        self.qapp = qapp
+        self.test = test_opts or {}
         self.settings = Settings.load()
-        self.q: "queue.Queue[tuple]" = queue.Queue()
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.root.title(APP_NAME)
-        self.capsule = Capsule(self.root)
-        self.recorder = Recorder()
+        self.history = History(app_dir() / "scribe.db")
+        self.meetings = MeetingStore(meetings_dir())
+        fake = self.test.get("fake_mic")
+        self.recorder = FileRecorder(fake) if fake else Recorder(self.settings.microphone)
         self.transcriber: Transcriber | None = None
-        self.hotkey = None
-        self.tray = None
+        self.key = None
         self.busy = False
+        self.meeting_state = "idle"
+        self.meeting_progress = ("", None)
+        self.capture = None
+        self._mic_test = None
+        self.update_status = "Not checked yet."
+        self.update_ready = False
+        self._update_pending = None
+        self.events: list[str] = []  # for the smoke test
+        self.last_result: dict = {}
+
+        class Bridge(QtCore.QObject):
+            sig = QtCore.Signal(str, object)
+
+        self.bridge = Bridge()
+        self.bridge.sig.connect(self._on_signal, QtCore.Qt.ConnectionType.QueuedConnection)
+
+        self.apply_theme_setting(refresh=False)
+        self.capsule = Capsule()
+        self.capsule.open_settings.connect(lambda: self.show_window("settings"))
+        from .ui.main_window import MainWindow
+
+        self.window = MainWindow(self)
         self.download_window = None
+        self._tray()
+        self._tick = QtCore.QTimer()
+        self._tick.timeout.connect(self._on_tick)
+        self._tick.start(50)
+
+    # ---- signals from worker threads -------------------------------------------------------
+
+    def post(self, kind: str, payload=None):
+        self.bridge.sig.emit(kind, payload)
+
+    def _on_signal(self, kind: str, payload):
+        try:
+            self._handle(kind, payload)
+        except Exception:  # noqa: BLE001
+            log.exception("event %s failed", kind)
+
+    def _handle(self, kind, payload):
+        if kind == "key":
+            self._key_event(payload)
+        elif kind == "download_window":
+            from .ui.download import DownloadWindow
+
+            self.download_window = DownloadWindow(self.quit)
+            self.download_window.setWindowIcon(app_icon())
+            self.download_window.show()
+        elif kind == "progress":
+            st, fr, de = payload
+            if self.download_window:
+                self.download_window.update_progress(st, fr, de)
+            if self.tray:
+                self.tray.setToolTip(f"Scribe: {st}")
+        elif kind == "ready":
+            self.transcriber = payload
+            if self.download_window:
+                self.download_window.close_quietly = True
+                self.download_window.hide()
+                self.download_window.deleteLater()
+                self.download_window = None
+            self.apply_hotkey()
+            if self.tray:
+                self.tray.setToolTip(f"Scribe: hold {self.settings.hotkey} to dictate")
+            self.capsule.show_state("done", f"Ready: hold {self.settings.hotkey} to dictate", hide_after_ms=2500)
+            self.events.append("ready")
+            if self.settings.check_updates and not self.test:
+                self.check_updates(manual=False)
+        elif kind == "fatal":
+            _, _, QtWidgets = _qt()
+            self.events.append("fatal:" + str(payload))
+            if self.test:
+                self.quit()
+                return
+            QtWidgets.QMessageBox.critical(None, "Scribe", payload)
+            self.quit()
+        elif kind == "result":
+            self._deliver(payload)
+        elif kind == "meeting_progress":
+            self.meeting_progress = payload
+        elif kind == "meeting_done":
+            self.meeting_state = "idle"
+            self.window.set_recording(False)
+            mp = self.window.pages["meetings"]
+            if payload:
+                mp.current_id = payload
+            self.window.refresh_current() if self.window.current == "meetings" else None
+            if self.tray:
+                self.tray.showMessage("Scribe", "Your meeting notes are ready.", app_icon(), 4000)
+        elif kind == "meeting_failed":
+            self.meeting_state = "idle"
+            self.window.set_recording(False)
+            _, _, QtWidgets = _qt()
+            QtWidgets.QMessageBox.warning(self.window, "Scribe", f"The meeting couldn't be processed:\n{payload}")
+            self.window.refresh_current()
+        elif kind == "update_status":
+            self.update_status = payload
+            if self.window.current == "settings":
+                self.window.refresh_current()
+        elif kind == "update_ready":
+            self.update_ready = True
+            self.update_status = f"Version {payload} is downloaded. Restart Scribe to finish updating."
+            if self.tray:
+                self.tray.showMessage("Scribe", self.update_status, app_icon(), 5000)
 
     # ---- startup -----------------------------------------------------------------------------
 
-    def run(self):
-        self._start_tray()
+    def start(self, show_window: bool):
         threading.Thread(target=self._load_model, name="worker-load", daemon=True).start()
-        self.root.after(30, self._pump)
-        self.root.mainloop()
+        if show_window:
+            self.show_window("home")
 
     def _load_model(self):
-        from .model import is_installed
-
         try:
-            root = models_dir()
+            root = Path(self.test["model_dir"]) if self.test.get("model_dir") else models_dir()
             if not is_installed(root):
-                self.q.put(("download_window",))
-                ensure_model(root, progress=lambda st, fr, de: self.q.put(("progress", st, fr, de)))
-            self.q.put(("progress", "Loading the speech model…", None, ""))
-            t = Transcriber(root / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", self.settings.num_threads)
-            self.q.put(("ready", t))
+                self.post("download_window")
+                ensure_model(root, progress=lambda st, fr, de: self.post("progress", (st, fr, de)))
+            self.post("progress", ("Loading the speech model…", None, ""))
+            t0 = time.time()
+            t = Transcriber(model_path(root), self.settings.num_threads)
+            self.last_result["model_load_seconds"] = round(time.time() - t0, 2)
+            self.post("ready", t)
         except Exception as e:  # noqa: BLE001
             log.exception("model setup failed")
-            self.q.put(("fatal", f"Scribe could not set up the speech model:\n\n{e}"))
+            self.post("fatal", f"Scribe could not set up the speech model:\n\n{e}")
 
-    def _start_tray(self):
-        try:
-            import pystray
+    def _tray(self):
+        QtCore, QtGui, QtWidgets = _qt()
+        self.tray = None
+        if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            log.info("no system tray available")
+            return
+        t = QtWidgets.QSystemTrayIcon(app_icon())
+        m = QtWidgets.QMenu()
+        self._tray_hint = m.addAction(f"Hold {self.settings.hotkey} to dictate")
+        self._tray_hint.setEnabled(False)
+        m.addAction("Open Scribe", lambda: self.show_window("home"))
+        self._tray_meet = m.addAction("Start a meeting recording", self._toggle_meeting)
+        m.addAction("Settings…", lambda: self.show_window("settings"))
+        m.addSeparator()
+        m.addAction("Quit Scribe", self.quit)
+        t.setContextMenu(m)
+        t.setToolTip("Scribe (starting…)")
+        t.activated.connect(lambda r: self.show_window(None) if r == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger else None)
+        t.show()
+        self.tray = t
+        self._tray_menu = m
 
-            menu = pystray.Menu(
-                pystray.MenuItem(lambda _i: f"Hold {self.settings.hotkey} to dictate", None, enabled=False),
-                pystray.MenuItem("Settings…", lambda: self.q.put(("settings",))),
-                pystray.MenuItem("About Scribe", lambda: self.q.put(("about",))),
-                pystray.MenuItem("Open log", lambda: self.q.put(("log",))),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Quit", lambda: self.q.put(("quit",))),
-            )
-            self.tray = pystray.Icon("Scribe", make_tray_image(), "Scribe (starting…)", menu)
-            threading.Thread(target=self.tray.run, name="tray", daemon=True).start()
-        except Exception:  # noqa: BLE001
-            log.exception("tray icon failed")
+    def show_window(self, page: str | None):
+        if page:
+            self.window.go(page)
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
 
-    # ---- events (main thread) ------------------------------------------------------------------
+    def show_credits(self):
+        self.window.go("credits")
 
-    def _pump(self):
-        try:
-            while True:
-                self._handle(*self.q.get_nowait())
-        except queue.Empty:
-            pass
-        except Exception:  # noqa: BLE001
-            log.exception("event failed")
-        self.root.after(30, self._pump)
+    # ---- settings helpers ----------------------------------------------------------------------
 
-    def _handle(self, kind, *args):
-        from tkinter import messagebox
+    def save_settings(self):
+        self.settings.save()
+        if hasattr(self, "_tray_hint") and self._tray_hint:
+            self._tray_hint.setText(f"Hold {self.settings.hotkey} to dictate")
 
-        from .ui import DownloadWindow, SettingsWindow
+    def apply_theme_setting(self, refresh=True):
+        from .ui import theme
 
-        if kind == "download_window":
-            self.download_window = DownloadWindow(self.root)
-        elif kind == "progress":
-            if self.download_window:
-                self.download_window.update(*args)
-            if self.tray:
-                self.tray.title = f"Scribe: {args[0]}"
-        elif kind == "ready":
-            self.transcriber = args[0]
-            if self.download_window:
-                self.download_window.close()
-                self.download_window = None
-            self._start_hotkey()
-            if self.tray:
-                self.tray.title = f"Scribe: hold {self.settings.hotkey} to dictate"
-            self.capsule.show("done", f"Ready: hold {self.settings.hotkey}", hide_after_ms=2500)
-        elif kind == "fatal":
-            messagebox.showerror("Scribe", args[0])
-            self.quit()
-        elif kind == "down":
-            self._begin_recording()
-        elif kind == "up":
-            self._end_recording()
-        elif kind == "result":
-            self._deliver(*args)
-        elif kind == "settings":
-            SettingsWindow(self.root, self.settings, self._settings_saved, str(models_dir()))
-        elif kind == "about":
-            messagebox.showinfo("About Scribe", ABOUT_TEXT)
-        elif kind == "log":
+        mode = self.settings.theme
+        theme.set_dark(theme.system_prefers_dark() if mode == "system" else mode == "dark")
+        if refresh:
+            self.window.apply_theme()
+
+    def set_theme(self, mode: str):
+        self.settings.theme = mode
+        self.save_settings()
+        self.apply_theme_setting()
+
+    def apply_start_at_login(self, on: bool):
+        ok = win32.run_at_login_set(on, win32.exe_command("--background"))
+        log.info("start at login %s: %s", "on" if on else "off", "ok" if ok else "failed")
+
+    def apply_hotkey(self):
+        from .hotkey import DictationKey
+
+        if self.key is None:
+            self.key = DictationKey(self.settings.hotkey_vk, self.settings.hotkey_mode,
+                                    lambda ev: self.post("key", ev),
+                                    accept_injected=bool(self.test.get("accept_injected")))
             try:
-                os.startfile(str(models_dir().parent / "scribe.log"))  # type: ignore[attr-defined]
+                self.key.start()
+                self.events.append("hook")
+            except Exception:  # noqa: BLE001
+                log.exception("keyboard hook failed")
+        else:
+            self.key.configure(self.settings.hotkey_vk, self.settings.hotkey_mode)
+            log.info("Hotkey now %s (%s)", self.settings.hotkey, self.settings.hotkey_mode)
+
+    def saw_altgr(self) -> bool:
+        return bool(self.key and self.key.saw_altgr)
+
+    def apply_microphone(self):
+        if not self.test.get("fake_mic"):
+            self.recorder.device_name = self.settings.microphone
+
+    def list_mics(self):
+        from .recorder import list_microphones
+
+        return list_microphones()
+
+    def mic_test_start(self):
+        from .recorder import Recorder
+
+        self.mic_test_stop()
+        self._mic_test = Recorder(self.settings.microphone)
+        self._mic_test.start()
+
+    def mic_test_stop(self):
+        if self._mic_test is not None:
+            try:
+                self._mic_test.stop()
             except Exception:  # noqa: BLE001
                 pass
-        elif kind == "quit":
-            self.quit()
+            self._mic_test = None
 
-    def _start_hotkey(self):
-        from .hotkey import PushToTalk
+    def mic_test_level(self) -> float:
+        return self._mic_test.level if self._mic_test else 0.0
 
-        self.hotkey = PushToTalk(self.settings.hotkey_vk, lambda: self.q.put(("down",)), lambda: self.q.put(("up",)))
-        self.hotkey.start()
-
-    def _settings_saved(self, s: Settings):
-        self.settings = s
-        if self.hotkey:
-            self.hotkey.set_vk(s.hotkey_vk)
-        if self.tray:
-            self.tray.title = f"Scribe: hold {s.hotkey} to dictate"
-            self.tray.update_menu()
+    def _on_tick(self):
+        if self.key is not None:
+            self.key.tick()
 
     # ---- dictation ----------------------------------------------------------------------------
 
+    def _key_event(self, ev: str):
+        self.events.append("key:" + ev)
+        if ev == "start":
+            self._begin_recording()
+        elif ev == "stop":
+            self._end_recording()
+        elif ev == "cancel":
+            if self.recorder.active:
+                self.recorder.stop()
+            if self.capsule.state == "listening":
+                self.capsule.hide_now()
+        elif ev == "handsfree":
+            if not self.recorder.active:
+                self._begin_recording()
+            self.capsule.show_state("listening", "Hands-free", level_fn=lambda: self.recorder.level)
+
     def _begin_recording(self):
-        if self.busy or self.recorder.active or self.transcriber is None:
+        if self.busy or self.recorder.active:
             return
+        if self.transcriber is None:
+            self.capsule.show_state("problem", "Still loading the speech model", hide_after_ms=2000)
+            return
+        if self._mic_test is not None:
+            self.mic_test_stop()
         try:
             self.recorder.start()
         except Exception:  # noqa: BLE001
             log.exception("microphone failed")
-            self.capsule.show("error", "No microphone", hide_after_ms=2500)
+            self.capsule.show_state("problem", "No microphone", hide_after_ms=3500, fix=True)
             return
-        self.capsule.show("listening", "Listening…", level_fn=lambda: self.recorder.level)
+        self._target = win32.foreground_app()
+        self.capsule.show_state("listening", "Listening", level_fn=lambda: self.recorder.level)
 
     def _end_recording(self):
         if not self.recorder.active:
@@ -196,57 +346,265 @@ class ScribeApp:
         audio = self.recorder.stop()
         sr = self.recorder.sample_rate
         if audio.size < sr * 0.25:
-            self.capsule.hide()
+            self.capsule.hide_now()
             return
         self.busy = True
-        self.capsule.show("thinking", "Thinking…")
+        self.capsule.show_state("thinking", "Thinking")
         threading.Thread(target=self._transcribe, args=(audio, sr), name="worker-asr", daemon=True).start()
 
     def _transcribe(self, audio, sr):
+        from .textpipe import finish, word_count
+
         t0 = time.time()
         try:
-            text = self.transcriber.transcribe(audio, sr)  # type: ignore[union-attr]
-            log.info("Transcribed %.1fs of audio in %.2fs (%d chars)", audio.size / sr, time.time() - t0, len(text))
-            self.q.put(("result", text, None))
+            raw = self.transcriber.transcribe(audio, sr)  # type: ignore[union-attr]
+            dt_ = time.time() - t0
+            text = finish(raw, self.settings.text_settings())
+            log.info("Transcribed %.1fs of audio in %.2fs (%d chars)", audio.size / sr, dt_, len(text))
+            self.post("result", {"text": text, "raw": raw, "seconds": audio.size / sr, "decode": dt_,
+                                 "words": word_count(text)})
         except Exception as e:  # noqa: BLE001
             log.exception("transcription failed")
-            self.q.put(("result", "", str(e)))
+            self.post("result", {"error": str(e)})
 
-    def _deliver(self, text: str, error):
+    def _deliver(self, r: dict):
         self.busy = False
-        if error:
-            self.capsule.show("error", "Something went wrong", hide_after_ms=2500)
+        self.last_result.update({k: v for k, v in r.items() if k != "raw"})
+        if r.get("error"):
+            self.capsule.show_state("problem", "Something went wrong", hide_after_ms=3000)
             return
+        text = r["text"]
         if not text:
-            self.capsule.show("error", "Didn't catch that", hide_after_ms=1500)
+            self.capsule.show_state("problem", "Didn't catch that", hide_after_ms=1800)
             return
-        if self.settings.add_trailing_space:
-            text += " "
+        app_name, pid = getattr(self, "_target", ("", 0))
+        try:
+            self.history.add(text, r["raw"], app_name, r["words"], r["seconds"], self.settings.style,
+                             keep_text=self.settings.keep_history)
+        except Exception:  # noqa: BLE001
+            log.exception("history write failed")
+        out = text + (" " if self.settings.add_trailing_space else "")
+        blocked = win32.paste_blocked_for(pid) if pid and pid != os.getpid() else False
+        if blocked:
+            # Windows won't let a normal app type into an elevated one. Leave it on the clipboard.
+            win32.clipboard_set_text(out)
+            self.capsule.show_state("problem", f"Copied. {app_name or 'That app'} runs as admin: press Ctrl+V",
+                                    hide_after_ms=5000)
+            self.events.append("paste:clipboard-only")
+            return
+        if self.settings.paste_method == "type":
+            win32.send_unicode_text(out)
+            self._done(app_name)
+            return
         snapshot = win32.clipboard_snapshot() if self.settings.restore_clipboard else None
-        if not win32.clipboard_set_text(text):
-            self.capsule.show("error", "Clipboard busy", hide_after_ms=2000)
+        if not win32.clipboard_set_text(out):
+            n = win32.send_unicode_text(out)  # clipboard locked by another app: type it instead
+            if n:
+                self._done(app_name)
+            else:
+                self.capsule.show_state("problem", "Clipboard busy, couldn't paste", hide_after_ms=3000)
             return
-        self.root.after(40, self._paste_then_restore, snapshot)
+        QtCore, _, _ = _qt()
+        QtCore.QTimer.singleShot(40, lambda: self._paste_then_restore(snapshot, app_name))
 
-    def _paste_then_restore(self, snapshot):
+    def _paste_then_restore(self, snapshot, app_name):
+        QtCore, _, _ = _qt()
         win32.send_ctrl_v()
-        self.capsule.show("done", "Done", hide_after_ms=900)
+        self._done(app_name)
         if snapshot is not None:
             # Give the target app time to read the clipboard before we put the old contents back.
-            self.root.after(450, win32.clipboard_restore, snapshot)
+            QtCore.QTimer.singleShot(450, lambda: win32.clipboard_restore(snapshot))
+
+    def _done(self, app_name):
+        self.events.append("pasted")
+        self.capsule.show_state("done", f"Pasted into {app_name}" if app_name else "Done", hide_after_ms=1400)
+        if self.window.isVisible() and self.window.current in ("home", "history"):
+            self.window.refresh_current()
+
+    # ---- meetings ------------------------------------------------------------------------------
+
+    def _toggle_meeting(self):
+        if self.meeting_state == "recording":
+            self.stop_meeting()
+        elif self.meeting_state == "idle":
+            self.start_meeting()
+            self.show_window("meetings")
+
+    def start_meeting(self):
+        from .capture import MeetingCapture
+
+        if self.meeting_state != "idle":
+            return
+        mid = self.meetings.new_id()
+        self._meeting_id = mid
+        self._meeting_started = time.time()
+        try:
+            self.capture = MeetingCapture(self.meetings.folder(mid), self.settings.microphone,
+                                          self.settings.meeting_system_audio)
+            self.capture.start()
+        except Exception as e:  # noqa: BLE001
+            _, _, QtWidgets = _qt()
+            log.exception("meeting capture failed")
+            QtWidgets.QMessageBox.warning(self.window, "Scribe", f"Couldn't start recording:\n{e}")
+            self.capture = None
+            return
+        self.meeting_state = "recording"
+        self.window.set_recording(True)
+        if hasattr(self, "_tray_meet"):
+            self._tray_meet.setText("Stop the meeting recording")
+        self.window.refresh_current() if self.window.current == "meetings" else None
+
+    def stop_meeting(self):
+        if self.meeting_state != "recording" or self.capture is None:
+            return
+        cap, self.capture = self.capture, None
+        self.meeting_state = "processing"
+        self.meeting_progress = ("Saving the recording", None)
+        if hasattr(self, "_tray_meet"):
+            self._tray_meet.setText("Start a meeting recording")
+        self.window.set_recording(False)
+        self.window.refresh_current() if self.window.current == "meetings" else None
+        title = "Meeting " + time.strftime("%a %d %b, %H:%M", time.localtime(self._meeting_started))
+
+        def work():
+            try:
+                audio, sources = cap.stop()
+                if cap.problems:
+                    log.warning("capture problems: %s", cap.problems)
+                self._process(title, self._meeting_started, audio, 16000, sources, self._meeting_id)
+            except Exception as e:  # noqa: BLE001
+                log.exception("meeting failed")
+                self.post("meeting_failed", str(e))
+
+        threading.Thread(target=work, name="worker-meeting", daemon=True).start()
+
+    def _process(self, title, created, audio, sr, sources, mid=None, num_speakers=0):
+        from .meetings import build_meeting
+
+        while self.transcriber is None:
+            self.post("meeting_progress", ("Waiting for the speech model", None))
+            time.sleep(0.5)
+        m = build_meeting(self.meetings, title, created, audio, sr, self.transcriber, speaker_models_dir(),
+                          self.settings.meeting_speaker_labels, sources, self.settings.meeting_keep_audio,
+                          progress=lambda st, fr: self.post("meeting_progress", (st, fr)),
+                          num_threads=self.settings.num_threads, mid=mid, num_speakers=num_speakers)
+        self.post("meeting_done", m.id)
+
+    def import_meeting(self, path: str):
+        from .meetings import read_wav_any
+
+        if self.meeting_state != "idle":
+            return
+        self.meeting_state = "processing"
+        self.meeting_progress = ("Reading the file", None)
+        self.window.refresh_current()
+
+        def work():
+            try:
+                audio, sr = read_wav_any(Path(path))
+                self._process(Path(path).stem, time.time(), audio, sr, "imported file")
+            except Exception as e:  # noqa: BLE001
+                log.exception("import failed")
+                self.post("meeting_failed", str(e))
+
+        threading.Thread(target=work, name="worker-import", daemon=True).start()
+
+    def rerun_meeting(self, mid: str, num_speakers: int):
+        from .meetings import read_wav_any
+
+        m = self.meetings.load(mid)
+        wav = self.meetings.root / mid / "audio.wav"
+        if m is None or not wav.exists():
+            _, _, QtWidgets = _qt()
+            QtWidgets.QMessageBox.information(self.window, "Scribe", "This meeting's audio wasn't kept, so it can't be re-run.")
+            return
+        self.meeting_state = "processing"
+        self.window.refresh_current()
+
+        def work():
+            try:
+                audio, sr = read_wav_any(wav)
+                self._process(m.title, m.created, audio, sr, m.sources, mid, num_speakers)
+            except Exception as e:  # noqa: BLE001
+                self.post("meeting_failed", str(e))
+
+        threading.Thread(target=work, name="worker-rerun", daemon=True).start()
+
+    # ---- updates -------------------------------------------------------------------------------
+
+    def check_updates(self, manual: bool):
+        from . import updater
+
+        if not manual:
+            stamp = app_dir() / "last-update-check"
+            try:
+                if time.time() - stamp.stat().st_mtime < 86400:
+                    return
+            except FileNotFoundError:
+                pass
+            stamp.write_text(str(time.time()), encoding="utf-8")
+        p = updater.pending(updates_dir())
+        if p:
+            self._update_pending = p
+            self.post("update_ready", p["version"])
+            return
+        self.post("update_status", "Checking…")
+
+        def work():
+            try:
+                info = updater.check(__version__)
+                if info is None:
+                    self.post("update_status", f"You're up to date ({__version__}).")
+                    return
+                self.post("update_status", f"Downloading version {info.version}…")
+                folder = updater.download(info, updates_dir())
+                self._update_pending = {"version": info.version, "folder": str(folder)}
+                self.post("update_ready", info.version)
+            except Exception as e:  # noqa: BLE001
+                log.info("update check failed: %s", e)
+                self.post("update_status", f"Couldn't check for updates ({e.__class__.__name__}).")
+
+        threading.Thread(target=work, name="worker-update", daemon=True).start()
+
+    def restart_to_update(self):
+        from . import updater
+
+        _, _, QtWidgets = _qt()
+        p = self._update_pending or updater.pending(updates_dir())
+        target = updater.app_folder()
+        if not p or target is None:
+            QtWidgets.QMessageBox.information(self.window, "Scribe", "No update is waiting (or Scribe is running from source).")
+            return
+        if not updater.folder_writable(target):
+            QtWidgets.QMessageBox.information(
+                self.window, "Scribe",
+                f"Scribe's folder ({target}) isn't writable by your account, so it can't update itself there "
+                "without admin rights. Move the Scribe folder somewhere of your own (like Documents) and try again. "
+                f"The new version is unpacked in {p['folder']}.")
+            os.startfile(p["folder"])  # type: ignore[attr-defined]
+            return
+        script = updater.write_apply_script(Path(p["folder"]), target, os.getpid(), updates_dir())
+        updater.launch_apply(script)
+        self.quit()
+
+    # ---- quit ---------------------------------------------------------------------------------
 
     def quit(self):
         try:
-            if self.hotkey:
-                self.hotkey.stop()
+            if self.capture is not None:
+                self.capture.stop()
+            if self.key:
+                self.key.stop()
             if self.tray:
-                self.tray.stop()
+                self.tray.hide()
         finally:
-            self.root.quit()
+            self.qapp.quit()
             os._exit(0)
 
 
-# ---- command line -------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------------
+# command line
+# ---------------------------------------------------------------------------------------------
 
 
 def selftest(wav: str, model_root: str | None, out: str | None) -> int:
@@ -276,31 +634,127 @@ def selftest(wav: str, model_root: str | None, out: str | None) -> int:
     return code
 
 
-def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="Scribe")
-    p.add_argument("--selftest", metavar="WAV", help="transcribe a wav file and exit")
-    p.add_argument("--model-dir", help="folder that holds (or will hold) the speech model")
-    p.add_argument("--out", help="write --selftest results to this file")
-    p.add_argument("--download-model", action="store_true", help="download the speech model and exit")
-    args = p.parse_args(argv)
+def privileges() -> dict:
+    il = win32.integrity_level()
+    names = {0x1000: "low", 0x2000: "medium", 0x2100: "medium-plus", 0x3000: "high", 0x4000: "system"}
+    return {"is_admin": win32.is_user_admin(), "elevated": win32.is_elevated(),
+            "integrity": names.get(il, str(il)), "integrity_rid": il}
 
+
+def privcheck(out: str | None) -> int:
+    """Everything Scribe does that touches the system, as the current (non-admin) user."""
+    res: dict = {"version": __version__, **privileges()}
+    ok = True
+    try:
+        p = app_dir() / "privcheck.tmp"
+        p.write_text("ok", encoding="utf-8")
+        p.unlink()
+        res["localappdata_write"] = True
+    except Exception as e:  # noqa: BLE001
+        res["localappdata_write"] = f"failed: {e}"
+        ok = False
+    name = "ScribePrivcheck"
+    cmd = win32.exe_command("--background")
+    on = win32.run_at_login_set(True, cmd, name)
+    got = win32.run_at_login_get(name)
+    off = win32.run_at_login_set(False, cmd, name)
+    res["hkcu_run_set"] = bool(on and got == cmd)
+    res["hkcu_run_removed"] = bool(off and win32.run_at_login_get(name) is None)
+    ok &= res["hkcu_run_set"] and res["hkcu_run_removed"]
+    try:
+        from pynput import keyboard
+
+        seen = []
+        lis = keyboard.Listener(win32_event_filter=lambda m, d: seen.append(1) or True)
+        lis.start()
+        lis.wait()
+        time.sleep(0.5)
+        res["keyboard_hook"] = lis.running
+        lis.stop()
+        ok &= bool(res["keyboard_hook"])
+    except Exception as e:  # noqa: BLE001
+        res["keyboard_hook"] = f"failed: {e}"
+        ok = False
+    try:
+        from . import updater
+
+        res["app_folder_writable"] = updater.folder_writable(updater.app_folder() or Path.cwd())
+    except Exception as e:  # noqa: BLE001
+        res["app_folder_writable"] = f"failed: {e}"
+    try:
+        import sounddevice as sd
+
+        res["audio_devices"] = len(sd.query_devices())
+    except Exception as e:  # noqa: BLE001
+        res["audio_devices"] = f"unavailable: {e.__class__.__name__}"
+    res["pass"] = bool(ok)
+    text = json.dumps(res, indent=1)
+    if out:
+        Path(out).write_text(text, encoding="utf-8")
+    if sys.stdout is not None:
+        print(text)
+    return 0 if ok else 1
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="Scribe", allow_abbrev=False)
+    p.add_argument("--version", action="store_true")
+    p.add_argument("--background", action="store_true", help="start in the tray without opening the window")
+    p.add_argument("--selftest", metavar="WAV", help="transcribe a wav file and exit")
+    p.add_argument("--selftest-suite", action="store_true", help="run the WER + meeting self-tests (see scribe/selftest.py)")
+    p.add_argument("--privcheck", action="store_true", help="check every per-user system action works without admin")
+    p.add_argument("--smoke", action="store_true", help="start the full app, dictate a test file, then quit")
+    p.add_argument("--screenshots", metavar="DIR", help="save UI screenshots (synthetic demo data) and quit")
+    p.add_argument("--meeting-json", help="meeting.json to show in --screenshots")
+    p.add_argument("--fake-mic", help="(tests) use this wav instead of the microphone")
+    p.add_argument("--seconds", type=float, default=120)
+    p.add_argument("--model-dir", help="folder that holds (or will hold) the speech model")
+    p.add_argument("--out", help="write test results to this file")
+    p.add_argument("--download-model", action="store_true", help="download the speech model and exit")
+    args, rest = p.parse_known_args(argv)
+
+    if args.version:
+        if args.out:
+            Path(args.out).write_text(__version__, encoding="utf-8")
+        if sys.stdout is not None:
+            print(__version__)
+        return 0
     setup_logging()
+    log.info("Scribe %s (%s)", __version__, json.dumps(privileges()))
     if args.download_model:
         ensure_model(Path(args.model_dir) if args.model_dir else models_dir(),
                      progress=lambda st, fr, de: print(f"\r{st} {de}      ", end="", flush=True) if sys.stdout else None)
         return 0
     if args.selftest:
         return selftest(args.selftest, args.model_dir, args.out)
+    if args.selftest_suite:
+        from .selftest import main as suite
 
-    if not win32.single_instance():
-        import tkinter as tk
-        from tkinter import messagebox
+        return suite(rest + (["--out", args.out] if args.out else []))
+    if args.privcheck:
+        return privcheck(args.out)
 
-        r = tk.Tk()
-        r.withdraw()
-        messagebox.showinfo("Scribe", "Scribe is already running. Look for its icon in the system tray.")
-        return 0
     win32.enable_dpi_awareness()
-    log.info("Scribe %s starting", __version__)
-    ScribeApp().run()
-    return 0
+    QtCore, QtGui, QtWidgets = _qt()
+    QtWidgets.QApplication.setHighDpiScaleFactorRoundingPolicy(QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    qapp = QtWidgets.QApplication([sys.argv[0]])
+    qapp.setApplicationName(APP_NAME)
+    qapp.setQuitOnLastWindowClosed(False)
+    qapp.setWindowIcon(app_icon())
+    load_fonts()
+
+    if args.screenshots:
+        from .shots import take_screenshots
+
+        return take_screenshots(qapp, Path(args.screenshots), args.meeting_json)
+
+    if not args.smoke and not win32.single_instance():
+        QtWidgets.QMessageBox.information(None, "Scribe", "Scribe is already running. Look for its icon in the system tray.")
+        return 0
+    if args.smoke:
+        from .shots import run_smoke
+
+        return run_smoke(qapp, Controller, args)
+    ctl = Controller(qapp)
+    ctl.start(show_window=not args.background)
+    return qapp.exec()

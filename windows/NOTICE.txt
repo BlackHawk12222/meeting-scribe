@@ -22,8 +22,16 @@ ONNX Runtime (bundled inside sherpa-onnx)
   Copyright (c) Microsoft Corporation. MIT License.
   https://github.com/microsoft/onnxruntime
 
+pyannote segmentation 3.0 (speaker segmentation model, bundled)
+  Copyright (c) 2022 CNRS. MIT License. https://huggingface.co/pyannote/segmentation-3.0
+  int8 ONNX export by the sherpa-onnx project.
+
+NVIDIA NeMo TitaNet small (speaker embedding model, bundled)
+  Copyright (c) NVIDIA Corporation. CC BY 4.0. ONNX export by the sherpa-onnx project. Not modified.
+
 Other open-source libraries bundled in this build
-  Python (PSF License), NumPy (BSD-3-Clause), sounddevice (MIT) and PortAudio (MIT),
-  pynput (LGPL-3.0), pystray (LGPL-3.0), Pillow (MIT-CMU / HPND), Tcl/Tk (BSD-style).
-  pynput and pystray are included as unmodified Python packages inside the _internal folder
-  and can be replaced by the user.
+  Python (PSF License), Qt 6 and PySide6 (LGPL-3.0), NumPy (BSD-3-Clause), sounddevice (MIT)
+  and PortAudio (MIT), SoundCard (BSD-3-Clause), cffi (MIT), pycparser (BSD-3-Clause),
+  pynput (LGPL-3.0), english-words word list (Unlicense).
+  Qt, PySide6 and pynput are included unmodified as separate files inside the _internal folder
+  and can be replaced by the user. Full license texts: _internal\licenses.

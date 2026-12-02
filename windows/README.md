@@ -1,47 +1,86 @@
 # Scribe for Windows (preview)
 
-A small, separate Windows app for Scribe's **dictation**: hold a key, speak, let go, and the text is
-pasted into whatever app has focus. The Mac app (SwiftUI, in `Sources/`) does not run on Windows;
-this folder is a new Python app and shares no code with it.
+A separate Windows app (Python, PySide6, sherpa-onnx) that brings Scribe's dictation and meetings to
+Windows. The Mac app (SwiftUI, in `Sources/`) does not run on Windows and shares no code with this
+folder. **It never needs administrator rights** (see "No admin, ever" below).
 
 | Piece | How |
 | --- | --- |
-| Push-to-talk | Low-level keyboard hook (pynput). Default **Right Alt**, configurable in Settings. The key is swallowed so apps never see it (otherwise a lone Alt opens their menu bar). |
-| Microphone | sounddevice (PortAudio), device's native rate |
-| Speech to text | sherpa-onnx + NVIDIA Parakeet TDT 0.6B v2 int8 ONNX, on the CPU |
-| Model | Downloaded on first launch (~480 MB, ~650 MB unpacked, SHA-256 checked) into `%LOCALAPPDATA%\Scribe\models`, with a progress window |
-| Insert text | Clipboard + Ctrl+V (SendInput), then the previous clipboard (text, rich text, HTML, images, files) is put back |
-| UI | Black always-on-top capsule (Listening… / Thinking… / Done) that never takes focus; tray icon (pystray) with Settings, About, Open log, Quit |
-| Package | PyInstaller folder build zipped as `Scribe-Windows.zip`; unsigned |
+| Dictation key | Low-level keyboard hook (pynput, user mode). Right Alt by default; Right Ctrl, Right Shift, Caps Lock, F8–F15, … in Settings. Hold to talk, double-tap for hands-free, or press-to-toggle. The key is swallowed so apps never see it. |
+| AltGr | When Right Alt is the key, the fake Left Ctrl that AltGr layouts send (scan 0x21D) is swallowed too; Settings warns when the layout uses AltGr. |
+| Microphone | sounddevice (PortAudio, shared mode), picker + level test in Settings |
+| Speech to text | NVIDIA Parakeet TDT 0.6B v2 int8 ONNX via sherpa-onnx, on the CPU |
+| Text | Styles Natural / Polished / Exact (rules only, no cloud), Boost my words (respells your terms, never everyday English words), Dictionary fix-ups |
+| Insert text | Clipboard + Ctrl+V (SendInput), then the previous clipboard is put back; or "Type it" (Unicode keystrokes). If the target app runs as admin (Windows blocks typing into it), the text stays on the clipboard and the capsule says "press Ctrl+V". |
+| Capsule | Black `#141416` pill (Poster design): Listening (red dot, waveform, timer), Thinking, Done ("Pasted into Notepad"), Problem (+ Open Settings). Never takes focus. |
+| History + stats | SQLite in `%LOCALAPPDATA%\Scribe\scribe.db`: words this week, streak, words per minute, 26-week heatmap, Where you talk. Optional: keep counts only, no text. |
+| Meetings | Microphone + system audio (WASAPI loopback via soundcard, no driver), speaker labels (sherpa-onnx diarization: pyannote segmentation 3.0 + NeMo TitaNet small), transcript, notes by rules (summary, outline, action items with owners, decisions), search, Markdown/PDF export, name speakers, re-run with a speaker count, import a WAV. Consent reminder when recording starts. |
+| Main window | Home, History, Meetings, Dictionary, Settings, Credits & licenses; light/dark (follows Windows or forced) |
+| Updates | Checks GitHub releases tagged `windows-*`, downloads to `%LOCALAPPDATA%\Scribe\updates`, SHA-256 checked, swapped on restart by a cmd script running as the user |
+| Package | PyInstaller one-folder build: `Scribe-Windows.zip` (portable) and `Scribe-Windows-Setup.exe` (per-user Inno Setup). Unsigned. |
+
+## No admin, ever
+
+- `Scribe.exe` has an `asInvoker` manifest (`packaging/Scribe.manifest`), `uiAccess=false`.
+- Portable zip: unzip anywhere you can write (Documents, Desktop) and run `Scribe.exe`.
+- Installer: `PrivilegesRequired=lowest`, installs to `%LOCALAPPDATA%\Programs\Scribe`, uninstall entry in HKCU.
+- Everything Scribe writes is in `%LOCALAPPDATA%\Scribe` (settings, history, meetings, model, log, updates).
+- Start at login is opt-in and uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- No services, drivers, HKLM keys, Program Files, firewall rules or UAC prompts.
+- CI gate `tests/check_no_admin.py` fails the build if an exe manifest or the installer script asks for
+  more, and CI launches the packaged app, the installer and the uninstaller as a non-admin,
+  medium-integrity user (`tests/run_limited.py`, Windows Safer API).
+- SmartScreen's "Windows protected your PC" (unknown publisher) is not an admin prompt: click
+  **More info → Run anyway**. Only paid code signing removes it.
 
 ## Run from source (Windows, Python 3.10+)
 
 ```powershell
 cd windows
 pip install -r requirements.txt
+python packaging\fetch_speaker_models.py speaker-models   # optional, for speaker labels from source
 python run_scribe.py
 ```
-
-Settings live in `%LOCALAPPDATA%\Scribe\config.json`, the log in `%LOCALAPPDATA%\Scribe\scribe.log`.
 
 ## Test and build
 
 ```powershell
+pip install -r requirements-build.txt
+python tests\test_units.py
 python tests\test_transcribe.py ..\Resources\SelfTest\dictation_sample.wav ..\Resources\SelfTest\dictation_sample.txt --model-dir models
-pip install pyinstaller
-powershell -ExecutionPolicy Bypass -File packaging\build.ps1      # -> dist\Scribe\Scribe.exe, Scribe-Windows.zip
-dist\Scribe\Scribe.exe --selftest ..\Resources\SelfTest\dictation_sample.wav --model-dir models --out selftest.txt
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1      # dist\Scribe, Scribe-Windows.zip, Scribe-Windows-Setup.exe (if Inno Setup 6 is installed)
+python tests\check_no_admin.py --dist dist\Scribe --setup Scribe-Windows-Setup.exe --iss packaging\Scribe.iss --src scribe
+dist\Scribe\Scribe.exe --selftest-suite --models models --speaker-models speaker-models --clips ..\Tests\librispeech --out suite.json
+python tests\run_limited.py -- dist\Scribe\Scribe.exe --privcheck --out priv.json
 ```
 
-CI: `.github/workflows/windows.yml` (push to the `windows` branch or run by hand) runs the engine test,
-builds the zip, runs the packaged `--selftest`, does a short smoke run of the packaged app, and uploads
-the `Scribe-Windows` artifact.
+Other built-in test modes: `--smoke` (full app, one dictation from `--fake-mic file.wav`),
+`--screenshots DIR` (synthetic demo data; point `LOCALAPPDATA` at a temp folder first).
+
+CI: `.github/workflows/windows.yml` (push to the `windows` branch or run by hand) runs all of the
+above on `windows-latest` and uploads the `Scribe-Windows` artifact. It publishes nothing.
+
+## Publishing a Windows update (later, by hand)
+
+The updater (`scribe/updater.py`) only looks at releases whose tag starts with `windows-`, so Mac
+releases are never picked up. To publish version X.Y.Z:
+
+1. Set `__version__ = "X.Y.Z"` in `scribe/__init__.py`, push to `windows`, wait for CI to pass.
+2. Download the artifact; rename the zip to `Scribe-Windows-X.Y.Z.zip`.
+3. Create a GitHub release with tag `windows-vX.Y.Z` (mark it pre-release while in preview; the
+   updater skips pre-releases unless allowed) and attach the zip, its `Scribe-Windows-X.Y.Z.zip.sha256`
+   (one line: the hex SHA-256) and optionally `Scribe-Windows-Setup.exe`. GitHub also reports an asset
+   `digest`; Scribe accepts either and refuses an update with no checksum.
+4. Running copies find it within a day (Settings › Updates › Check now to test), download it to
+   `%LOCALAPPDATA%\Scribe\updates`, and swap it in on "Restart to update".
 
 ## Not in this preview
 
-Meetings (long recordings, speaker identification, summaries), the Tachys speed engine, dictation styles,
-custom vocabulary / learning from fixes, history, auto-update, code signing, other languages.
+Apple Intelligence-style AI notes or polish (rules only here), the Tachys speed engine, voice
+profiles / People page, learn-from-my-fixes, other languages, code signing.
 
 ## Credits
 
-NVIDIA Parakeet TDT 0.6B v2, CC BY 4.0. sherpa-onnx, Apache 2.0. See `NOTICE.txt`.
+NVIDIA Parakeet TDT 0.6B v2 and NeMo TitaNet small (CC BY 4.0), pyannote segmentation 3.0 (MIT),
+sherpa-onnx (Apache 2.0), Qt / PySide6 and pynput (LGPL 3.0), and others: Settings › About ›
+Credits & licenses, or `licenses/licenses.json`.

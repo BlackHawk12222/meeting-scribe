@@ -1,6 +1,11 @@
-# Scribe for Windows (preview): tests the dictation engine on a Windows runner and builds
-# Scribe-Windows.zip (PyInstaller folder build with Scribe.exe, unsigned).
-# Separate from build.yml (the Mac app); runs only for the `windows` branch or by hand.
+# Scribe for Windows (preview): tests and builds the Windows app on a Windows runner.
+#   - unit tests, engine test, WER on LibriSpeech clips, meeting pipeline on a synthetic 2-voice mix
+#   - PyInstaller build -> Scribe-Windows.zip (portable, per user) + Scribe-Windows-Setup.exe (per-user Inno Setup)
+#   - no-admin gate: exe/installer manifests must be asInvoker, installer must be PrivilegesRequired=lowest
+#   - the packaged app is launched as a NON-admin, medium-integrity user (tests/run_limited.py):
+#     privilege check, full smoke run, per-user install + uninstall
+#   - UI screenshots (synthetic demo data)
+# Separate from build.yml (the Mac app); runs only for the `windows` branch or by hand. Publishes nothing.
 name: build-windows-app
 on:
   push:
@@ -15,11 +20,13 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
         working-directory: windows
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -27,12 +34,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: windows/requirements.txt
+          cache-dependency-path: |
+            windows/requirements.txt
+            windows/requirements-build.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt -r requirements-build.txt
+          New-Item -ItemType Directory -Force ci-out | Out-Null
 
       - name: Cache speech model
         uses: actions/cache@v4
@@ -40,51 +50,131 @@ jobs:
           path: windows/models
           key: parakeet-tdt-0.6b-v2-int8-sherpa
 
+      - name: Cache speaker models
+        uses: actions/cache@v4
+        with:
+          path: windows/speaker-models
+          key: speaker-models-pyannote30-titanet-small-v1
+
+      - name: Fetch speaker models (SHA-256 checked)
+        run: python packaging\fetch_speaker_models.py speaker-models
+
+      - name: Unit tests
+        run: |
+          $env:UNIT_OUT = "ci-out\unit.json"
+          python tests\test_units.py
+          if ($LASTEXITCODE -ne 0) { throw "unit tests failed" }
+
       - name: Import check (GUI and Windows-only modules)
-        run: python -c "import scribe.app, scribe.ui, scribe.hotkey, scribe.win32, scribe.recorder, pystray, pynput.keyboard, sounddevice, tkinter; print('imports ok')"
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          python -c "import scribe.app, scribe.ui.main_window, scribe.ui.capsule, scribe.hotkey, scribe.win32, scribe.recorder, scribe.capture, scribe.updater, pynput.keyboard, sounddevice, soundcard, PySide6.QtWidgets; print('imports ok')"
 
       - name: Engine test (download model if needed, transcribe a known clip)
         run: |
-          python tests/test_transcribe.py ..\Resources\SelfTest\dictation_sample.wav ..\Resources\SelfTest\dictation_sample.txt --model-dir models 2>&1 | Tee-Object -FilePath test-output.txt
+          python tests/test_transcribe.py ..\Resources\SelfTest\dictation_sample.wav ..\Resources\SelfTest\dictation_sample.txt --model-dir models 2>&1 | Tee-Object -FilePath ci-out\engine-test.txt
           if ($LASTEXITCODE -ne 0) { throw "engine test failed" }
 
-      - name: Build Scribe.exe and Scribe-Windows.zip
+      - name: Install Inno Setup (CI build tool only)
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Host }
+
+      - name: Build Scribe.exe, Scribe-Windows.zip and Scribe-Windows-Setup.exe
         run: ./packaging/build.ps1
 
-      - name: Packaged app self-test (Scribe.exe --selftest)
+      - name: No-admin check (manifests, installer script, source)
         run: |
-          $out = Join-Path $PWD "selftest-exe.txt"
-          $wav = (Resolve-Path "..\Resources\SelfTest\dictation_sample.wav").Path
-          $models = (Resolve-Path "models").Path
-          $p = Start-Process -FilePath "dist\Scribe\Scribe.exe" -ArgumentList @("--selftest", "`"$wav`"", "--model-dir", "`"$models`"", "--out", "`"$out`"") -Wait -PassThru
+          python tests\check_no_admin.py --dist dist\Scribe --setup Scribe-Windows-Setup.exe --iss packaging\Scribe.iss --src scribe 2>&1 | Tee-Object -FilePath ci-out\no-admin-check.txt
+          if ($LASTEXITCODE -ne 0) { throw "no-admin check failed" }
+
+      - name: Packaged self-tests (WER on 40 LibriSpeech clips, synthetic 2-voice meeting, Markdown + PDF)
+        run: |
+          $models = (Resolve-Path models).Path
+          $spk = (Resolve-Path speaker-models).Path
+          $clips = (Resolve-Path ..\Tests\librispeech).Path
+          $out = Join-Path $PWD "ci-out\selftest-suite.json"
+          python tests\run_limited.py --normal --timeout 900 -- dist\Scribe\Scribe.exe --selftest-suite --models $models --speaker-models $spk --clips $clips --wer-limit 40 --threads 2 --out $out
+          $code = $LASTEXITCODE
+          if (Test-Path $out) { Get-Content $out } else { Write-Host "no suite output" }
+          if ($code -ne 0) { throw "self-test suite failed ($code)" }
+
+      - name: Non-admin privilege check (packaged app as a limited user)
+        run: |
+          $appdata = Join-Path $env:USERPROFILE "scribe-ci-appdata"
+          New-Item -ItemType Directory -Force $appdata | Out-Null
+          $env:LOCALAPPDATA = $appdata
+          $out = Join-Path $appdata "privcheck.json"
+          python tests\run_limited.py --normal --timeout 120 -- dist\Scribe\Scribe.exe --privcheck --out (Join-Path $PWD "ci-out\privcheck-runner-admin.json")
+          python tests\run_limited.py --timeout 120 -- dist\Scribe\Scribe.exe --privcheck --out $out
+          $code = $LASTEXITCODE
           Get-Content $out
-          if ($p.ExitCode -ne 0) { throw "Scribe.exe --selftest exited with $($p.ExitCode)" }
-          if (-not (Select-String -Path $out -Pattern "text=.*absolutely correct")) { throw "unexpected transcript" }
+          Copy-Item $out ci-out\privcheck-limited.json
+          $j = Get-Content $out | ConvertFrom-Json
+          if ($code -ne 0 -or -not $j.pass) { throw "privcheck failed ($code)" }
+          if ($j.is_admin -or $j.elevated -or $j.integrity -ne "medium") { throw "test process was not a limited user: $($j | ConvertTo-Json -Compress)" }
 
-      - name: Packaged app smoke run (tray + hotkey start, then quit)
-        continue-on-error: true
+      - name: Non-admin smoke run (full app, tray, hook, model, one dictation)
         run: |
-          $fake = Join-Path $env:RUNNER_TEMP "appdata"
-          New-Item -ItemType Directory -Force (Join-Path $fake "Scribe") | Out-Null
-          New-Item -ItemType Junction -Path (Join-Path $fake "Scribe\models") -Target (Resolve-Path models) | Out-Null
-          $env:LOCALAPPDATA = $fake
-          $p = Start-Process -FilePath "dist\Scribe\Scribe.exe" -PassThru
-          Start-Sleep -Seconds 40
-          $log = Join-Path $fake "Scribe\scribe.log"
-          if (Test-Path $log) { Get-Content $log } else { Write-Host "no log written" }
-          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Write-Host "app was still running after 40 s (expected)" } else { Write-Host "app exited early with $($p.ExitCode)" }
-          if (-not (Select-String -Path $log -Pattern "Hotkey hook started" -Quiet)) { throw "app did not reach the ready state" }
-          if (Select-String -Path $log -Pattern "Traceback" -Quiet) { throw "errors in log" }
+          $appdata = Join-Path $env:USERPROFILE "scribe-ci-appdata"
+          $env:LOCALAPPDATA = $appdata
+          $out = Join-Path $appdata "smoke.json"
+          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          $models = (Resolve-Path models).Path
+          python tests\run_limited.py --timeout 240 -- dist\Scribe\Scribe.exe --smoke --fake-mic $wav --model-dir $models --seconds 200 --out $out
+          $code = $LASTEXITCODE
+          if (Test-Path $out) { Get-Content $out; Copy-Item $out ci-out\smoke.json } else { Write-Host "no smoke output" }
+          $log = Join-Path $appdata "Scribe\scribe.log"
+          if (Test-Path $log) { Copy-Item $log ci-out\smoke-scribe.log; Get-Content $log -Tail 40 }
+          if ($code -ne 0) { throw "smoke run failed ($code)" }
+          if (Select-String -Path $log -Pattern "Traceback" -Quiet) { Write-Host "::warning::Traceback in scribe.log (see artifact)" }
 
-      - name: Size of the build
-        run: Get-Item Scribe-Windows.zip | Format-List Name, Length
+      - name: Non-admin per-user install and uninstall
+        run: |
+          $setup = (Resolve-Path Scribe-Windows-Setup.exe).Path
+          $log = Join-Path $env:USERPROFILE "scribe-setup.log"
+          python tests\run_limited.py --timeout 300 -- $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS "/LOG=$log"
+          $code = $LASTEXITCODE
+          $dir = Join-Path $env:LOCALAPPDATA "Programs\Scribe"
+          $exe = Join-Path $dir "Scribe.exe"
+          $uninst = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Where-Object { $_.Name -like "*6E0A1D53-6B0E-4C55-9A8C-2F4E3B7C9D10*" }
+          $hklm = Get-ChildItem HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*6E0A1D53-6B0E-4C55-9A8C-2F4E3B7C9D10*" }
+          "setup exit=$code exe=$(Test-Path $exe) hkcu_uninstall=$([bool]$uninst) hklm_uninstall=$([bool]$hklm)" | Tee-Object -FilePath ci-out\install-test.txt
+          if ($code -ne 0 -or -not (Test-Path $exe) -or -not $uninst -or $hklm) { if (Test-Path $log) { Get-Content $log -Tail 60 }; throw "per-user install failed" }
+          $un = Get-ChildItem $dir -Filter "unins*.exe" | Select-Object -First 1
+          python tests\run_limited.py --timeout 180 -- $un.FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          Start-Sleep -Seconds 5
+          "uninstall exe_left=$(Test-Path $exe)" | Tee-Object -Append -FilePath ci-out\install-test.txt
+          if (Test-Path $exe) { throw "uninstall left Scribe.exe behind" }
+
+      - name: UI screenshots (synthetic demo data, limited user)
+        run: |
+          $appdata = Join-Path $env:USERPROFILE "scribe-ci-shots"
+          New-Item -ItemType Directory -Force $appdata | Out-Null
+          $env:LOCALAPPDATA = $appdata
+          $shots = Join-Path $appdata "shots"
+          $suite = Get-Content ci-out\selftest-suite.json | ConvertFrom-Json
+          $mj = $suite.meeting_suite.files.meeting_json
+          python tests\run_limited.py --timeout 240 -- dist\Scribe\Scribe.exe --screenshots $shots --meeting-json $mj
+          if ($LASTEXITCODE -ne 0) { throw "screenshots failed" }
+          New-Item -ItemType Directory -Force ci-out\shots | Out-Null
+          Copy-Item (Join-Path $shots "*") ci-out\shots\
+          Get-ChildItem ci-out\shots | Format-Table Name, Length
+
+      - name: Sizes
+        run: |
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe | Format-List Name, Length
+          "{0:N0} bytes unpacked" -f ((Get-ChildItem dist\Scribe -Recurse -File | Measure-Object Length -Sum).Sum)
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
+          (Get-FileHash Scribe-Windows.zip -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.zip.sha256
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: Scribe-Windows
           path: |
             windows/Scribe-Windows.zip
-            windows/test-output.txt
-            windows/selftest-exe.txt
+            windows/Scribe-Windows-Setup.exe
+            windows/ci-out/
           compression-level: 0
           retention-days: 14

@@ -1,32 +1,36 @@
 Scribe for Windows (preview)
 ============================
 
-Hold a key, talk, let go: your words are typed where your cursor is.
-Speech recognition runs on this PC. No audio leaves it.
+Hold a key, talk, let go: your words are typed where your cursor is. Record meetings and get a
+transcript with speaker labels, action items and decisions. Everything runs on this PC.
+Scribe never needs administrator rights.
 
 First run
-  1. Unzip this folder anywhere (for example Documents\Scribe). Keep all files together.
+  1. Unzip this folder anywhere you like (for example Documents\Scribe). Keep the files together.
   2. Double-click Scribe.exe.
-     Windows may say "Windows protected your PC" because this preview is not signed yet.
-     Click "More info", then "Run anyway".
+     Windows may say "Windows protected your PC" because this preview isn't signed. That is not an
+     admin prompt: click "More info", then "Run anyway".
   3. Scribe downloads its speech model once (about 480 MB, about 650 MB unpacked) into
      %LOCALAPPDATA%\Scribe\models. A window shows the progress.
-  4. When the black capsule says "Ready", click into any text box (Notepad, a browser,
-     Word...), hold Right Alt, speak, and let go. "Thinking..." then the text appears.
+  4. When the black capsule says "Ready", click into any text box, hold Right Alt, speak, let go.
+     Tap the key twice quickly for hands-free; press once more to finish.
 
-Tray icon (bottom-right, maybe under the ^ arrow)
-  Settings...   choose the dictation key, clipboard and spacing options
-  About Scribe  version and credits
-  Open log      %LOCALAPPDATA%\Scribe\scribe.log, useful if something goes wrong
-  Quit
+The Scribe window (tray icon > Open Scribe)
+  Home        your words this week, streak, speed, where you talk
+  History     every dictation (copy, edit, delete)
+  Meetings    Record (top right) captures your mic and what the PC plays; notes follow
+  Dictionary  Boost my words and fix-ups
+  Settings    key, microphone, style, meetings, start at login, updates, credits
 
 Good to know
-  - If Windows asks to let Scribe use the microphone, allow it. If nothing is heard, check
-    Settings > Privacy & security > Microphone > "Let desktop apps access your microphone".
-  - Scribe pastes with Ctrl+V and then puts your previous clipboard back.
-  - Text will not paste into apps running as administrator unless Scribe is too.
-  - On keyboards that use AltGr for accented letters, pick another key in Settings.
+  - If nothing is heard: Windows Settings > Privacy & security > Microphone >
+    "Let desktop apps access your microphone".
+  - Apps running as administrator don't accept typing from normal apps; Scribe leaves the text on
+    the clipboard and tells you to press Ctrl+V.
+  - On keyboards that use AltGr for characters, pick another key in Settings.
+  - Your data: %LOCALAPPDATA%\Scribe. To remove Scribe, quit it from the tray and delete this folder
+    and that one.
   - English only in this preview.
 
-Credits: NVIDIA Parakeet TDT 0.6B v2 (CC BY 4.0) and sherpa-onnx (Apache 2.0).
-See NOTICE.txt.
+Credits: NVIDIA Parakeet TDT 0.6B v2 and NeMo TitaNet (CC BY 4.0), pyannote segmentation 3.0 (MIT),
+sherpa-onnx (Apache 2.0), Qt/PySide6 and pynput (LGPL 3.0). See NOTICE.txt and Settings > About.

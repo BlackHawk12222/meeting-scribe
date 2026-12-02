@@ -1,8 +1,12 @@
 build/
 dist/
 models/
-*.spec
+speaker-models/
 packaging/Scribe.ico
+packaging/version_info.txt
 __pycache__/
 Scribe-Windows.zip
+Scribe-Windows-Setup.exe
 selftest*.txt
+*.json.out
+ci-out/

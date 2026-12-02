@@ -1,9 +1,13 @@
 """Settings and file locations.
 
-Everything lives under %LOCALAPPDATA%\\Scribe:
+Everything Scribe writes lives under %LOCALAPPDATA%\\Scribe (per user; never Program Files,
+never HKLM):
     config.json   settings
     scribe.log    log file (the app has no console window)
+    scribe.db     dictation history and stats
     models\\       downloaded speech model
+    meetings\\     one folder per meeting
+    updates\\      downloaded updates waiting for a restart
 """
 
 from __future__ import annotations
@@ -15,12 +19,17 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .textpipe import DEFAULT_VOCABULARY
+
 log = logging.getLogger("scribe")
 
 # Hotkeys the user can choose. Value = Windows virtual-key code.
 HOTKEYS: dict[str, int] = {
     "Right Alt": 0xA5,
     "Right Ctrl": 0xA3,
+    "Right Shift": 0xA1,
+    "Right Windows key": 0x5C,
+    "Menu key": 0x5D,
     "Caps Lock": 0x14,
     "Scroll Lock": 0x91,
     "Pause": 0x13,
@@ -50,17 +59,54 @@ def models_dir() -> Path:
     return p
 
 
+def meetings_dir() -> Path:
+    p = app_dir() / "meetings"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def updates_dir() -> Path:
+    p = app_dir() / "updates"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def speaker_models_dir() -> Path:
+    """Speaker models ship inside the app folder; a copy in %LOCALAPPDATA%\\Scribe\\models also works."""
+    bundled = resource_path("speaker-models")
+    return bundled if bundled.is_dir() else models_dir()
+
+
 def resource_path(name: str) -> Path:
     """A file shipped next to the app (works both from source and from the PyInstaller build)."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     return base / name
 
 
+THEMES = ("system", "light", "dark")
+PASTE_METHODS = {"paste": "Paste (Ctrl+V), then put my clipboard back", "type": "Type it (for apps that block paste)"}
+
+
 @dataclass
 class Settings:
     hotkey: str = DEFAULT_HOTKEY
+    hotkey_mode: str = "hold"  # hold (double-tap = hands-free) | toggle
+    microphone: str = ""  # "" = Windows default
+    paste_method: str = "paste"
     restore_clipboard: bool = True
     add_trailing_space: bool = True
+    style: str = "natural"
+    remove_fillers: bool = True
+    vocabulary: list = field(default_factory=lambda: list(DEFAULT_VOCABULARY))
+    dictionary: list = field(default_factory=list)  # [[from, to], ...]
+    keep_history: bool = True
+    start_at_login: bool = False
+    theme: str = "system"
+    meeting_system_audio: bool = True
+    meeting_speaker_labels: bool = True
+    meeting_keep_audio: bool = True
+    consent_hidden: bool = False
+    check_updates: bool = True
     threads: int = 0  # 0 = automatic
     extra: dict = field(default_factory=dict)
 
@@ -74,6 +120,11 @@ class Settings:
             return self.threads
         return max(1, min(4, (os.cpu_count() or 2) - 1 or 1))
 
+    def text_settings(self):
+        from .textpipe import TextSettings
+
+        return TextSettings(self.style, self.remove_fillers, list(self.vocabulary), [list(p) for p in self.dictionary])
+
     @classmethod
     def load(cls) -> "Settings":
         path = app_dir() / "config.json"
@@ -86,21 +137,34 @@ class Settings:
             return cls()
         s = cls()
         for k, v in data.items():
-            if hasattr(s, k):
+            if hasattr(s, k) and not isinstance(getattr(type(s), k, None), property):
                 setattr(s, k, v)
         if s.hotkey not in HOTKEYS:
             s.hotkey = DEFAULT_HOTKEY
+        if s.hotkey_mode not in ("hold", "toggle"):
+            s.hotkey_mode = "hold"
+        if s.style not in ("natural", "polished", "exact"):
+            s.style = "natural"
+        if s.theme not in THEMES:
+            s.theme = "system"
+        if s.paste_method not in PASTE_METHODS:
+            s.paste_method = "paste"
         return s
 
     def save(self) -> None:
         path = app_dir() / "config.json"
-        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        tmp.replace(path)
 
 
 def setup_logging() -> None:
     handlers: list[logging.Handler] = []
     try:
-        handlers.append(logging.FileHandler(app_dir() / "scribe.log", encoding="utf-8"))
+        log_path = app_dir() / "scribe.log"
+        if log_path.exists() and log_path.stat().st_size > 5_000_000:
+            log_path.replace(log_path.with_suffix(".old.log"))
+        handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
     except Exception:  # noqa: BLE001
         pass
     if sys.stderr is not None:  # windowed builds have no stderr
