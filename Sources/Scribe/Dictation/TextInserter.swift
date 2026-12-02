@@ -1,22 +1,23 @@
 // TextInserter.swift
 // Types the dictated text into the text box you were in when you started talking.
 //
-// 0.5 order of attempts (each step logged under Console → "paste"):
-//  0. No Accessibility permission → copy to the clipboard and say so ("needs Accessibility").
-//     (macOS ties that permission to the exact app build. Scribe's builds are ad-hoc signed, so
-//     every update looks like a NEW app: the switch in System Settings can still look ON while
-//     macOS quietly says "not trusted". That made 0.4 copy instead of paste with only a 1-second
-//     "Copied – press ⌘V" hint.)
-//  1. The focused thing is clearly not a text box (a list, a button, the desktop) → copy and
-//     say "Copied — no text box selected".
-//  2. Bring the app you started in back to the front and re-focus its text box (clicking the
-//     menu bar's Start button, or Scribe's own window, could have taken focus away).
-//  3. Put the text straight into the text box through Accessibility (kAXSelectedText) and check
-//     the box's value really changed. No clipboard involved.
-//  4. Otherwise: clipboard + a real ⌘V (Command down, V down, V up, Command up). Sent to the
-//     system event stream when the target app is in front, or straight to the target app's
-//     process (CGEvent.postToPid) if macOS wouldn't bring it forward. Your old clipboard comes
-//     back 600 ms later, only if nothing else touched it.
+// 0.8.3 "paste everywhere" order (one line per insertion in scribe.log, see `logLine`):
+//  0. No Accessibility permission (AXIsProcessTrusted false) → the ONLY case Scribe can't press
+//     ⌘V for you: copy to the clipboard, capsule "Copied · needs Accessibility to type" + Fix.
+//  1. A password field, detected for sure (role/subrole AXSecureTextField) → nothing is typed.
+//  2. Bring the app you started in back to the front and re-focus its text box.
+//  3. "Type straight into the text field" (Settings, on by default): kAXSelectedText, only when
+//     the probe found a real text box in a non-browser app, and only if its value really changed.
+//  4. Everything else: clipboard + a real ⌘V posted to the HID event stream (or to the app's
+//     process if macOS wouldn't bring it forward), after every modifier (the right ⌥ hold key)
+//     is released. Your old clipboard comes back 600 ms later (900 ms in browsers/Electron), only
+//     if nothing else touched it.
+//
+// Before 0.8.3, step 1 was "the focused thing is clearly not a text box → copy only". Firefox
+// (Gecko) — and Chrome/Electron until something turns their accessibility on — report the
+// window or the app itself as the focused element, which that check read as "not a text box", so
+// dictation in Firefox only copied ("Copied — no text box selected"). The probe now never stops a
+// paste: it's only used for the password check and for typing directly.
 
 import AppKit
 import ApplicationServices
@@ -47,61 +48,115 @@ final class PasteLog: ObservableObject {
 
 @MainActor
 enum TextInserter {
-    enum Outcome: String, Sendable { case typedDirectly, pasted, copiedOnly, noTextBox, needsAccessibility }
+    enum Outcome: String, Sendable { case typedDirectly, pasted, copiedOnly, secureField, needsAccessibility }
 
     static let log = Logger(subsystem: "com.blackhawk12222.Scribe", category: "paste")
 
     /// Whether to try typing straight into the text field (no clipboard) first. Settings key "directInsert".
     static var directInsert: Bool { UserDefaults.standard.object(forKey: "directInsert") as? Bool ?? true }
 
+    /// 0.8.3: what to do, decided from facts only (pure, unit-tested in SelfTest083).
+    enum Plan: String, Sendable, Equatable {
+        /// No Accessibility: macOS drops synthetic key events, so the clipboard is all we can do.
+        case copyNeedsAccessibility
+        /// A password field (detected for sure): never type dictation into it.
+        case skipSecureField
+        /// Try kAXSelectedText first; ⌘V if the app ignores it.
+        case typeDirectlyThenPaste
+        /// Clipboard + ⌘V.
+        case paste
+    }
+
+    nonisolated static func plan(trusted: Bool, editable: Editability, hasElement: Bool,
+                                 directInsert: Bool, pasteOnlyApp: Bool) -> Plan {
+        guard trusted else { return .copyNeedsAccessibility }
+        if editable == .secure { return .skipSecureField }
+        // .no / .unknown / no element at all (Firefox, Chrome, Electron): paste anyway. A probe
+        // that can't see a text box is not proof there isn't one.
+        if directInsert, hasElement, editable == .yes, !pasteOnlyApp { return .typeDirectlyThenPaste }
+        return .paste
+    }
+
+    /// 0.8.3: the one scribe.log line per insertion. No text, no names: bundle id, method, AX trust,
+    /// what the probe saw (role + editability), outcome, timings.
+    nonisolated static func logLine(bundleID: String?, method: String, trusted: Bool, postAccess: Bool,
+                                    role: String?, editable: Editability?, inFront: Bool?, modifierWaitMs: Int?,
+                                    secureInput: Bool, restoreMs: Int?, outcome: Outcome, ms: Int) -> String {
+        var parts = ["paste: app=\(bundleID ?? "unknown")", "method=\(method)", "ax_trusted=\(trusted)",
+                     "post_events=\(postAccess)", "focus=\(role ?? "none")/\(editable?.rawValue ?? "none")"]
+        if let inFront { parts.append("front=\(inFront)") }
+        if let modifierWaitMs { parts.append("mods_wait=\(modifierWaitMs)ms") }
+        if secureInput { parts.append("secure_input=on") }
+        if let restoreMs { parts.append("restore=\(restoreMs)ms") }
+        parts.append("outcome=\(outcome.rawValue)")
+        parts.append("\(ms)ms")
+        return parts.joined(separator: " ")
+    }
+
     /// Insert `text` where `target` says (nil = whatever is in front now).
-    /// `verify`: wait ~0.2 s after ⌘V and check the text box changed (Settings test, self-test).
+    /// `verify`: wait ~0.25 s after ⌘V and check the text box changed (Settings test, self-test).
     @discardableResult
     static func insert(_ text: String, target: FocusTarget? = nil, restoreClipboard: Bool,
                        verify: Bool = false) async -> PasteReport {
         let t0 = Date()
         let target = target ?? FocusTracker.capture()
         let appName = target?.appName ?? "front app"
-        func report(_ o: Outcome, _ method: String, verified: Bool? = nil) -> PasteReport {
+        let bundle = target?.bundleID
+        let trusted = Permissions.accessibilityGranted
+        var inFrontSeen: Bool?
+        var pasteInfo: PasteInfo?
+        func report(_ o: Outcome, _ method: String, logMethod: String, verified: Bool? = nil) -> PasteReport {
             let r = PasteReport(outcome: o, method: method, app: appName,
                                 milliseconds: Int(Date().timeIntervalSince(t0) * 1000), verified: verified)
             log.info("paste method: \(method, privacy: .public) outcome=\(o.rawValue, privacy: .public) app=\(appName, privacy: .public) target=\(target?.summary ?? "none", privacy: .public) \(r.milliseconds)ms")
+            let line = logLine(bundleID: bundle, method: logMethod, trusted: trusted,
+                               postAccess: Self.postEventAccess, role: target?.role, editable: target?.editable,
+                               inFront: inFrontSeen, modifierWaitMs: pasteInfo?.modifierWaitMs,
+                               secureInput: IsSecureEventInputEnabled(), restoreMs: pasteInfo?.restoreMs,
+                               outcome: o, ms: r.milliseconds)
+            DispatchQueue.global(qos: .utility).async { AppLog.log(line) }
             PasteLog.shared.last = r
             return r
         }
 
-        // 0) Accessibility off (or silently reset by an update): clipboard only.
-        guard Permissions.accessibilityGranted else {
+        switch plan(trusted: trusted, editable: target?.editable ?? .unknown, hasElement: target?.element != nil,
+                    directInsert: directInsert, pasteOnlyApp: pasteOnlyApps.contains(bundle ?? "")) {
+        case .copyNeedsAccessibility:
             _ = write(text, to: .general, transient: false)
-            return report(.needsAccessibility, "copied (Accessibility is off)")
-        }
-        // 1) Clearly not a text box.
-        if let target, target.editable == .no {
-            _ = write(text, to: .general, transient: false)
-            return report(.noTextBox, "copied (focused \(target.role ?? "item") is not a text box)")
-        }
-        // 2) Back to where you were.
-        let inFront = await refocus(target)
-
-        // 3) Straight into the text box.
-        if directInsert, let target, let el = target.element, target.editable == .yes,
-           !pasteOnlyApps.contains(target.bundleID ?? ""), insertViaAccessibility(text, into: el) {
-            return report(.typedDirectly, "typed directly (Accessibility)", verified: true)
+            return report(.needsAccessibility, "copied (Accessibility is off)", logMethod: "clipboard-only")
+        case .skipSecureField:
+            return report(.secureField, "not typed (password field)", logMethod: "none")
+        case .typeDirectlyThenPaste:
+            let inFront = await refocus(target)
+            inFrontSeen = inFront
+            if let el = target?.element, insertViaAccessibility(text, into: el) {
+                return report(.typedDirectly, "typed directly (Accessibility)", logMethod: "ax-insert", verified: true)
+            }
+        case .paste:
+            inFrontSeen = await refocus(target)
         }
 
-        // 4) Clipboard + ⌘V.
+        // Clipboard + ⌘V.
+        let inFront = inFrontSeen ?? true
         let before = target?.element.flatMap { valueOf($0) }
-        let outcome = await paste(text, restoreClipboard: restoreClipboard,
-                                  pid: inFront ? nil : target?.pid)
-        guard outcome == .pasted else { return report(outcome, "copied (clipboard write failed)") }
+        let info = await paste(text, restoreClipboard: restoreClipboard,
+                               pid: inFront ? nil : target?.pid, bundleID: bundle)
+        pasteInfo = info
+        let viaPid = !inFront && target?.pid != nil
+        guard info.outcome == .pasted else {
+            return report(info.outcome, "copied (clipboard write failed)", logMethod: "clipboard-only")
+        }
         var verified: Bool?
         if verify, let el = target?.element {
             try? await Task.sleep(nanoseconds: 250_000_000)
             if let after = valueOf(el) { verified = after != before && after.contains(text.trimmingCharacters(in: .whitespaces)) }
         }
-        return report(.pasted, inFront ? "pasted (⌘V to the front app)" : "pasted (⌘V sent to the app's process)",
-                      verified: verified)
+        return report(.pasted, viaPid ? "pasted (⌘V sent to the app's process)" : "pasted (⌘V to the front app)",
+                      logMethod: viaPid ? "cmdV-pid" : "cmdV-hid", verified: verified)
     }
+
+    /// Whether macOS lets Scribe post key events (granted together with Accessibility).
+    static var postEventAccess: Bool { CGPreflightPostEventAccess() }
 
     /// Bring the target app forward and focus its text box. Returns whether it's in front.
     static func refocus(_ target: FocusTarget?) async -> Bool {
@@ -113,8 +168,9 @@ enum TextInserter {
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
         }
-        if let el = target.element {
-            // Ask the app to focus that element again (harmless if it already is).
+        if let el = target.element, target.editable == .yes {
+            // Ask the app to focus that text box again (harmless if it already is). Only for a real
+            // text box: re-focusing a window/web area could move focus away from the field inside it.
             AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
@@ -122,41 +178,76 @@ enum TextInserter {
 
     // MARK: Clipboard + ⌘V
 
+    struct PasteInfo: Sendable {
+        var outcome: Outcome
+        var modifierWaitMs: Int?
+        var restoreMs: Int?
+    }
+
+    /// Modifier keys a real person can still be holding (⌘ ⌥ ⌃ ⇧ fn). Pure, unit-tested.
+    nonisolated static func modifiersHeld(_ flags: CGEventFlags) -> Bool {
+        !flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty
+    }
+
+    /// How long to wait before putting the old clipboard back. Browsers and Electron apps read the
+    /// pasteboard later (Firefox on a busy page especially), so they get longer. The restore is also
+    /// skipped if anything wrote to the clipboard in between (changeCount).
+    nonisolated static func restoreDelayMs(bundleID: String?) -> Int {
+        slowPasteApps.contains(bundleID ?? "") ? 900 : 600
+    }
+
+    nonisolated static let slowPasteApps: Set<String> = [
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "app.zen-browser.zen",
+        "net.waterfox.waterfox", "com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser",
+        "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92",
+        "notion.id", "com.figma.Desktop", "com.microsoft.teams2", "md.obsidian", "com.spotify.client",
+    ]
+
     /// v0.2 bug ("it pasted my PREVIOUS dictation"): the old clipboard was put back 350 ms after
     /// ⌘V. Some apps read the clipboard later than that. So: write and CHECK the pasteboard
-    /// holds the text before pressing ⌘V; restore only after 600 ms and only if untouched.
+    /// holds the text before pressing ⌘V; restore only later and only if untouched.
     /// `pid`: send ⌘V straight to that process instead of the system event stream.
-    static func paste(_ text: String, restoreClipboard: Bool, pid: pid_t? = nil) async -> Outcome {
+    static func paste(_ text: String, restoreClipboard: Bool, pid: pid_t? = nil,
+                      bundleID: String? = nil) async -> PasteInfo {
         let pb = NSPasteboard.general
         let saved = snapshot(pb)
-        guard write(text, to: pb) else { return .copiedOnly }
+        guard write(text, to: pb) else { return PasteInfo(outcome: .copiedOnly) }
         let ourChange = pb.changeCount
 
-        guard Permissions.accessibilityGranted else { return .copiedOnly }
+        guard Permissions.accessibilityGranted else { return PasteInfo(outcome: .copiedOnly) }
 
-        // Wait until you've let go of ⌘/⌥/⌃/⇧, or our ⌘V would turn into e.g. ⌘⌥V.
-        for _ in 0..<20 where !NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
-            try? await Task.sleep(nanoseconds: 30_000_000)
+        // Wait until every modifier is really up (the hold key is right ⌥ by default; the toggle
+        // shortcut is ⌃⌥Space): otherwise the app sees ⌥⌘V, which Firefox treats as a different
+        // command. Read the HID state (the keyboard itself), up to 1 s, then 30 ms more so the
+        // key-up has reached the app before our ⌘V.
+        let waitStart = Date()
+        for _ in 0..<50 where modifiersHeld(CGEventSource.flagsState(.hidSystemState)) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        try? await Task.sleep(nanoseconds: 40_000_000)   // let the pasteboard server publish it
+        let waited = Int(Date().timeIntervalSince(waitStart) * 1000)
+        try? await Task.sleep(nanoseconds: 30_000_000)
         // Still ours? (A clipboard manager or another app may have written in between.)
         if pb.changeCount != ourChange || pb.string(forType: .string) != text {
-            guard write(text, to: pb) else { return .copiedOnly }
+            guard write(text, to: pb) else { return PasteInfo(outcome: .copiedOnly, modifierWaitMs: waited) }
         }
         let pastedChange = pb.changeCount
         await pressCommandV(pid: pid)
 
+        var restoreMs: Int?
         if restoreClipboard {
             let restore = saved
+            let delay = restoreDelayMs(bundleID: bundleID)
+            restoreMs = delay
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 600_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
                 if pb.changeCount == pastedChange {
                     pb.clearContents()
                     if !restore.isEmpty { pb.writeObjects(restore) }
                 }
             }
         }
-        return .pasted
+        return PasteInfo(outcome: .pasted, modifierWaitMs: waited, restoreMs: restoreMs)
     }
 
     /// Copy every item, every format (text, images, files…) so it can be put back.
@@ -215,25 +306,31 @@ enum TextInserter {
         return after != before && after.contains(text)
     }
 
-    /// The four key events of a real ⌘V. Pure (no posting), so the self-test can check them.
+    /// The four key events of a real ⌘V (left ⌘ down, V down, V up, ⌘ up). Pure (no posting), so
+    /// the self-test can check them. Flags are set on every event: ⌘ (plus the left-⌘ device bit a
+    /// real keyboard sends) on the first three, none on the last, so a still-held ⌥ can't leak in.
     nonisolated static func commandVEvents() -> [CGEvent] {
         let source = CGEventSource(stateID: .hidSystemState)
         let cmd = CGKeyCode(kVK_Command), v = CGKeyCode(kVK_ANSI_V)
+        let down = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | leftCommandDeviceBit)
         let specs: [(CGKeyCode, Bool, CGEventFlags)] = [
-            (cmd, true, .maskCommand), (v, true, .maskCommand), (v, false, .maskCommand), (cmd, false, []),
+            (cmd, true, down), (v, true, down), (v, false, down), (cmd, false, []),
         ]
-        return specs.compactMap { key, down, flags in
-            let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+        return specs.compactMap { key, isDown, flags in
+            let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown)
             e?.flags = flags
             return e
         }
     }
 
+    /// NX_DEVICELCMDKEYMASK: "the LEFT ⌘ is down", as a real key press reports it.
+    nonisolated static let leftCommandDeviceBit: UInt64 = 0x08
+
     /// Press ⌘V: to the system event stream (front app), or to one process.
     static func pressCommandV(pid: pid_t? = nil) async {
         for e in commandVEvents() {
             if let pid { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
-            try? await Task.sleep(nanoseconds: 8_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
 }

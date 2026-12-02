@@ -419,7 +419,7 @@ final class DictationController: ObservableObject {
                 case .typedDirectly, .pasted:
                     let app = target?.appName ?? ""
                     flash(.done(app.isEmpty ? "Pasted" : "Pasted into \(app)"))
-                case .noTextBox: flash(.done("Copied — no text box selected"))
+                case .secureField: flash(.done("Not typed — that's a password field"))
                 case .needsAccessibility: flash(.needsAccess)
                 case .copiedOnly: flash(.done("Copied — press ⌘V"))
                 }
@@ -459,7 +459,7 @@ final class DictationController: ObservableObject {
         let seconds: Double
         switch s {
         case .needsAccess: seconds = 7          // long enough to click Fix
-        case .done(let m) where m.hasPrefix("Copied"): seconds = 2.5
+        case .done(let m) where m.hasPrefix("Copied") || m.hasPrefix("Not typed"): seconds = 2.5
         case .done(let m) where m.hasPrefix("Pasted"): seconds = 1.4
         case .failed: seconds = 4
         default: seconds = 1.0

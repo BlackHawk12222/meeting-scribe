@@ -12,8 +12,15 @@ import ApplicationServices
 import os
 
 /// Is the focused thing a place you can type?
+/// 0.8.3: only `.secure` stops a paste. `.no` and `.unknown` still get ⌘V: Firefox, and Chrome /
+/// Electron until their accessibility is switched on, report the window or the app itself as the
+/// focused element even when the cursor is in a text box.
 enum Editability: String, Sendable {
     case yes, no, unknown
+    /// A password field (role or subrole AXSecureTextField). Scribe never types into it.
+    case secure
+
+    static let secureRole = "AXSecureTextField"
 
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
     /// Focused things that are clearly NOT text boxes (lists, buttons, the desktop…).
@@ -26,8 +33,9 @@ enum Editability: String, Sendable {
 
     /// Pure decision (unit-tested in the self-test). Unknown = we can't tell (Electron/web apps
     /// often hide their text boxes from Accessibility), so Scribe pastes anyway.
-    static func classify(role: String?, selectedTextSettable: Bool, valueSettable: Bool,
+    static func classify(role: String?, subrole: String? = nil, selectedTextSettable: Bool, valueSettable: Bool,
                          hasEditableAncestor: Bool) -> Editability {
+        if role == secureRole || subrole == secureRole { return .secure }
         guard let role else { return .unknown }
         if textRoles.contains(role) || selectedTextSettable || hasEditableAncestor { return .yes }
         if valueSettable, !nonTextRoles.contains(role) { return .yes }
@@ -95,7 +103,7 @@ enum FocusTracker {
                 AXUIElementSetMessagingTimeout(el, 0.25)
                 element = el
                 role = stringAttr(el, kAXRoleAttribute)
-                editable = Editability.classify(role: role,
+                editable = Editability.classify(role: role, subrole: stringAttr(el, kAXSubroleAttribute),
                                                 selectedTextSettable: settable(el, kAXSelectedTextAttribute),
                                                 valueSettable: settable(el, kAXValueAttribute),
                                                 hasEditableAncestor: hasAttr(el, "AXEditableAncestor"))
