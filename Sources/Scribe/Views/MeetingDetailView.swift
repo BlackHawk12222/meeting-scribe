@@ -67,7 +67,9 @@ struct MeetingDetailView: View {
     @State private var moreOpen = false
     @State private var copied = false
     @FocusState private var titleFocused: Bool
-    @State private var tab = DetailTab.notes
+    @State private var tab = MeetingDetailView.startTab
+    /// 0.9 snapshots: open on the transcript.
+    @MainActor static var startTab = DetailTab.notes
     enum DetailTab: String, CaseIterable { case notes = "Notes", transcript = "Transcript" }
 
     private var meeting: Meeting? { store.meetings.first { $0.id == meetingID } }
@@ -206,6 +208,11 @@ struct MeetingDetailView: View {
                 .buttonStyle(MenuRowStyle())
                 .disabled(m.status != .done)
             }
+            Button { moreOpen = false; copyMarkdown(m) } label: {
+                Label("Copy as Markdown (for Notion)", systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(MenuRowStyle())
+            .disabled(m.status != .done)
             NightDivider().padding(.vertical, 4)
             Button { moreOpen = false; audio.stop(); editingVoices = true } label: {
                 Label("Name voices…", systemImage: "person.wave.2").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -369,6 +376,27 @@ struct MeetingDetailView: View {
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                        }
+                    }
+                    .padding(.top, 12)
+                }
+                // 0.9: what the group decided.
+                if let ds = n.decisions, !ds.isEmpty {
+                    HairlineHeader(title: "Decisions") {
+                        Text("\(ds.count)").font(.nightSecondary).foregroundStyle(Night.text3)
+                    }
+                    .padding(.top, 24)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(ds, id: \.self) { d in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Image(systemName: "checkmark.seal").font(.system(size: 12)).foregroundStyle(Night.text3)
+                                    .accessibilityHidden(true)
+                                Text(d).font(.nightReading).foregroundStyle(Night.text).lineSpacing(3)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("Decision: \(d)")
                         }
                     }
                     .padding(.top, 12)
@@ -562,6 +590,7 @@ struct MeetingDetailView: View {
                                 .font(.nightMeta).monospacedDigit()
                                 .foregroundStyle(Night.text3)
                                 .help("Play from here")
+                                .accessibilityLabel("Play from \(Exporter.clock(u.start))")
                         }
                         if let marks = UnsureWords.marks(text: u.text, start: u.start, end: u.end, words: m.words) {
                             // 0.8: unsure words lighter; the pencil fixes them (same flow as any line).
@@ -569,6 +598,7 @@ struct MeetingDetailView: View {
                                 .font(.nightReading).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .help(UnsureWords.help)
+                                .accessibilityHint("Some words are drawn lighter: Scribe wasn't sure about them")
                         } else {
                             Text(u.text).font(.nightReading).foregroundStyle(Night.text).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -598,6 +628,7 @@ struct MeetingDetailView: View {
         if let n = m.notes {
             out += "\nSummary\n\(n.summary)\n"
             if !n.keyPoints.isEmpty { out += "\nKey points\n" + n.keyPoints.map { "- \($0)" }.joined(separator: "\n") + "\n" }
+            if let ds = n.decisions, !ds.isEmpty { out += "\nDecisions\n" + ds.map { "- \($0)" }.joined(separator: "\n") + "\n" }
             if !n.actionItems.isEmpty {
                 out += "\nAction items\n" + n.actionItems.map { "- [\($0.done ? "x" : " ")] \($0.task) (\($0.owner))" }.joined(separator: "\n") + "\n"
             }
@@ -609,12 +640,25 @@ struct MeetingDetailView: View {
     }
 
     private func export(_ m: Meeting, _ f: ExportFormat) {
-        let text = Exporter.render(m, format: f) { store.displayName(m, key: $0) }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = m.title.replacingOccurrences(of: "/", with: "-") + "." + f.rawValue
-        if panel.runModal() == .OK, let url = panel.url {
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if f == .pdf {
+            // 0.9: a paginated PDF made on this Mac (Exporter.pdf).
+            try? Exporter.pdf(m) { store.displayName(m, key: $0) }.write(to: url, options: .atomic)
+        } else {
+            let text = Exporter.render(m, format: f) { store.displayName(m, key: $0) }
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// 0.9: the meeting as Markdown on the clipboard, ready to paste into Notion.
+    private func copyMarkdown(_ m: Meeting) {
+        let md = Exporter.markdown(m) { store.displayName(m, key: $0) }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
     }
 }
 

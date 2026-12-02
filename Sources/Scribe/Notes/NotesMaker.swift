@@ -12,6 +12,10 @@
 //   "Extractive" notes: we don't write new sentences, we pick existing ones.
 //   • Action items = sentences with promise/request words ("I'll", "we need to",
 //     "can you", "by Friday"). Owner = whoever said it (or who they asked).
+//     0.9: talk about the meeting itself ("I'll go first", "let me see", "we'll see") and plain
+//     questions are no longer action items.
+//   • Decisions (0.9) = sentences with decision words ("we decided", "let's go with",
+//     "agreed", "we'll use"), not questions.
 //   • Key points = sentences with the most "topic words" (words that come up a lot
 //     in this meeting but aren't common words like "the").
 
@@ -92,18 +96,22 @@ enum NotesMaker {
                     summary = merged.content.summary
                     keyPoints = merged.content.keyPoints
                 }
-                // Action items from every chunk, without duplicates.
+                // Action items and decisions from every chunk, without duplicates.
                 var seen = Set<String>()
                 var items: [ActionItem] = []
+                var decided: [String] = []
+                var seenDecisions = Set<String>()
                 for d in drafts {
                     for a in d.actionItems where seen.insert(a.task.lowercased()).inserted {
                         items.append(ActionItem(task: a.task, owner: a.owner))
                     }
+                    for x in d.decisions where !x.isEmpty && seenDecisions.insert(x.lowercased()).inserted { decided.append(x) }
                 }
                 return MeetingNotes(summary: summary, keyPoints: Array(keyPoints.prefix(8)), actionItems: items,
                                     method: .appleIntelligence, createdAt: Date(),
                                     seconds: Date().timeIntervalSince(started),
-                                    note: parts.count > 1 ? "Made on-device from \(parts.count) parts of the transcript." : nil)
+                                    note: parts.count > 1 ? "Made on-device from \(parts.count) parts of the transcript." : nil,
+                                    decisions: Array(decided.prefix(8)))
             } catch {
                 print("Apple Intelligence notes failed, using quick notes: \(error)")
                 return nil
@@ -134,6 +142,49 @@ enum NotesMaker {
     by (monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|next week|the end of))\\b
     """)
 
+    /// 0.9: promise phrases that are about the meeting itself, not a task.
+    static let notActionPattern = try! NSRegularExpression(pattern: """
+    (?i)\\b(i'll go (first|next|ahead)|let me (see|think|just|start|go|try to remember|explain|show you|tell you|ask)|\
+    i'll (be honest|tell you|say|admit|just|start|show you|explain|pass)|we'll see|i'm going to (say|start|be honest)|\
+    let's (see|start|move on|begin|go on|get started|have a look|recap)|you need to know|can you hear|could you repeat|\
+    can you see (my|the) screen|would you like)\\b
+    """)
+
+    /// 0.9: phrases that usually mark a decision the group made.
+    static let decisionPattern = try! NSRegularExpression(pattern: """
+    (?i)\\b(we('ve| have)? decided|decided (to|that|on)|let's go with|we'll go with|we will go with|\
+    we're going (to go )?with|we are going (to go )?with|(we|everyone|all) agreed?|we agree|agreed on|\
+    the decision is|final decision|we('ve)? settled on|settled on|that's (decided|settled|the plan)|\
+    we'll use|we will use|we're using|we chose|we picked|we'll stick with|go ahead with)\\b
+    """)
+
+    static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    /// A plain question (not a request like "can you send it?").
+    static func isQuestion(_ s: String) -> Bool {
+        guard s.trimmingCharacters(in: .whitespaces).hasSuffix("?") else { return false }
+        let l = s.lowercased()
+        return !(l.contains("can you") || l.contains("could you") || l.contains("would you") || l.contains("will you"))
+    }
+
+    /// 0.9: decisions from the transcript (no AI), in meeting order, without repeats.
+    static func decisions(lines: [NotesLine], limit: Int = 8) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for l in lines {
+            for s in sentences(l.text) {
+                let n = TextCleanup.words(s).count
+                guard n >= 4, n <= 40, !s.hasSuffix("?"), matches(decisionPattern, s),
+                      seen.insert(s.lowercased()).inserted else { continue }
+                out.append("\(s) (\(l.speaker))")
+                if out.count >= limit { return out }
+            }
+        }
+        return out
+    }
+
     static func sentences(_ text: String) -> [String] {
         var out: [String] = []
         text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { s, _, _, _ in
@@ -159,6 +210,7 @@ enum NotesMaker {
             let n = TextCleanup.words(s.text).count
             guard n >= 4, n <= 40,
                   actionPattern.firstMatch(in: s.text, range: NSRange(s.text.startIndex..., in: s.text)) != nil,
+                  !matches(notActionPattern, s.text), !isQuestion(s.text),
                   seen.insert(s.text.lowercased()).inserted else { continue }
             let lower = s.text.lowercased()
             let owner: String
@@ -192,7 +244,8 @@ enum NotesMaker {
 
         return MeetingNotes(summary: summary, keyPoints: key, actionItems: Array(items.prefix(12)),
                             method: .rules, createdAt: Date(), seconds: Date().timeIntervalSince(started),
-                            note: "Quick notes picked from the transcript (no AI).")
+                            note: "Quick notes picked from the transcript (no AI).",
+                            decisions: decisions(lines: lines))
     }
 }
 
@@ -207,6 +260,8 @@ struct NotesDraft {
     var keyPoints: [String]
     @Guide(description: "Tasks someone agreed to do or was asked to do. Empty if there are none")
     var actionItems: [ActionDraft]
+    @Guide(description: "Decisions the group clearly made, each one short sentence. Only what was decided, not ideas or questions. Empty if there are none")
+    var decisions: [String]
 }
 
 @available(macOS 26.0, *)

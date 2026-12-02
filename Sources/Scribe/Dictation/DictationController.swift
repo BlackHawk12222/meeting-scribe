@@ -178,6 +178,11 @@ final class DictationController: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let p = self.pressedAt else { return }
                 Perf.log.info("press → first audio: \(Date().timeIntervalSince(p) * 1000, format: .fixed(precision: 0))ms")
+                // 0.9: kept for the first-press line in scribe.log.
+                if !TachysEngine.firstPressLogged, var t = TachysEngine.firstPressTimes, t.firstAudio == nil {
+                    t.firstAudio = Date().timeIntervalSince(p) * 1000
+                    TachysEngine.firstPressTimes = t
+                }
             }
         }
         // Build the mic engine now (the mic stays off), so the first press doesn't pay for it.
@@ -302,6 +307,9 @@ final class DictationController: ObservableObject {
         state = .listening
         showOverlay()
         Perf.log.info("press → capsule: \(Date().timeIntervalSince(pressed) * 1000, format: .fixed(precision: 0))ms (models ready: \(self.store?.engineReady == true, privacy: .public))")
+        if !TachysEngine.firstPressLogged, TachysEngine.firstPressTimes == nil {
+            TachysEngine.firstPressTimes = (capsule: Date().timeIntervalSince(pressed) * 1000, firstAudio: nil)
+        }
         if DictationSettings.sounds { NSSound(named: "Tink")?.play() }
         ticker = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {

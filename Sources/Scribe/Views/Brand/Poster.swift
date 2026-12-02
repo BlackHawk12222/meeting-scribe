@@ -21,7 +21,9 @@ struct PosterTile<Accessory: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Night.rTile, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            Text(label).font(.system(size: 14, weight: .regular)).opacity(0.88).lineLimit(1)
+            // 0.9: full white and bold: white at 88% on coral/green was 2.7–2.8:1. Full white bold
+            // 14 pt is WCAG "large text" and reaches 3.0:1 (coral) / 3.2:1 (green) / 5.5:1 (indigo).
+            Text(label).font(.system(size: 14, weight: .bold)).lineLimit(1)
             Spacer(minLength: 4)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
@@ -35,7 +37,7 @@ struct PosterTile<Accessory: View>: View {
                     Text(unit).font(.system(size: valueSize * 0.4, weight: .semibold)).opacity(0.9)
                 }
             }
-            Text(caption).font(.system(size: 14, weight: .regular)).opacity(0.88).lineLimit(1)
+            Text(caption).font(.system(size: 14, weight: .bold)).lineLimit(1)
                 .padding(.top, 2)
         }
         .foregroundStyle(Color.white)

@@ -48,6 +48,8 @@ struct LivePreview {
     /// 0.7.5 snapshots: show an audio problem banner.
     var problem: Recorder.AudioProblem? = nil
     var systemAudio = true
+    /// 0.9 snapshots: show the "too loud" state.
+    var tooLoud = false
 }
 
 struct ContentView: View {

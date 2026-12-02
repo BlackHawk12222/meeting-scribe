@@ -116,6 +116,8 @@ struct MeetingNotes: Codable, Hashable {
     var seconds: Double
     /// A short note shown under the notes ("Quick notes picked from the transcript").
     var note: String?
+    /// 0.9: what the group decided ("We'll ship on Friday"). nil in notes made before 0.9.
+    var decisions: [String]? = nil
 }
 
 /// One finished dictation (kept so you can copy it again if pasting didn't work).

@@ -2,12 +2,17 @@ import Foundation
 
 enum NearbyTalkerBench {
     static func mix(primary: [Float], background: [Float], backgroundStart: Int) -> [Float] {
+        mix(primary: primary, background: background, backgroundStart: backgroundStart, relativeDB: -8)
+    }
+
+    /// `relativeDB`: the background's clip RMS relative to the primary's (0.9: also -4 and 0 dB).
+    static func mix(primary: [Float], background: [Float], backgroundStart: Int, relativeDB: Float) -> [Float] {
         func rms(_ audio: [Float]) -> Float {
             sqrt(audio.reduce(0) { $0 + $1 * $1 } / Float(max(audio.count, 1)))
         }
         let lead = 8_000
         let backgroundRMS = rms(background)
-        let gain = backgroundRMS > 0 ? rms(primary) * pow(10.0, -8.0 / 20.0) / backgroundRMS : 0
+        let gain = backgroundRMS > 0 ? rms(primary) * pow(10.0, relativeDB / 20.0) / backgroundRMS : 0
         var mixed = [Float](repeating: 0, count: lead + max(primary.count, backgroundStart + background.count) + 16_000)
         for (i, sample) in primary.enumerated() { mixed[lead + i] += sample }
         for (i, sample) in background.enumerated() { mixed[lead + backgroundStart + i] += sample * gain }
@@ -15,7 +20,7 @@ enum NearbyTalkerBench {
         return peak > 0.99 ? mixed.map { $0 * (0.99 / peak) } : mixed
     }
 
-    private static func score(primary: String, background: String, hypothesis: String) -> [String: Any] {
+    static func score(primary: String, background: String, hypothesis: String) -> [String: Any] {
         let own = VoiceScoring.tokens(primary).map(\.norm)
         let ownVocabulary = Set(own)
         let other = VoiceScoring.tokens(background).map(\.norm).filter { !ownVocabulary.contains($0) }

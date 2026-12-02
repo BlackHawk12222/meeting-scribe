@@ -105,11 +105,21 @@ struct TachysEngine {
     @MainActor static var firstPressLogged = false
     /// "Tachys first press: …" — the first dictation after launch: when it was released (after
     /// process start), how long it waited for the models, and release → text.
+    /// 0.9: the first press's key-down timings, filled by DictationController (ms).
+    @MainActor static var firstPressTimes: (capsule: Double, firstAudio: Double?)?
+
     @MainActor static func logFirstPress(releasedAt: Date, releaseToTextMs: Double, waitedMs: Double) {
         guard !firstPressLogged else { return }
         firstPressLogged = true
         let after = releasedAt.timeIntervalSince(processStart) * 1000
         Perf.log.info("Tachys first press: release→text \(releaseToTextMs, format: .fixed(precision: 0))ms (released \(after, format: .fixed(precision: 0))ms after process start, waited \(waitedMs, format: .fixed(precision: 0))ms for the models)")
+        // 0.9: plain lines in scribe.log (first press after launch only).
+        AppLog.timing("first press release→text", ms: releaseToTextMs,
+                      detail: "released \(Int(after.rounded())) ms after process start, waited \(Int(waitedMs.rounded())) ms for the models")
+        if let p = firstPressTimes {
+            AppLog.timing("first press press→capsule", ms: p.capsule, detail: "key down → capsule shown")
+            if let a = p.firstAudio { AppLog.timing("first press press→first audio", ms: a, detail: "key down → first mic buffer") }
+        }
         UserDefaults.standard.set(Int(releaseToTextMs.rounded()), forKey: "tachysFirstPressMs")
         UserDefaults.standard.set(Int(after.rounded()), forKey: "tachysFirstPressAfterLaunchMs")
     }

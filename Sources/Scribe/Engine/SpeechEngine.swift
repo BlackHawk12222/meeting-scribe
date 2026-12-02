@@ -256,6 +256,9 @@ actor SpeechEngine {
         if changed && !tachysLaunchLogged {        // once per process: the launch, not a later model switch
         tachysLaunchLogged = true
         TachysEngine.record(launchReadyMs: Date().timeIntervalSince(TachysEngine.processStart) * 1000)
+        // 0.9: also in scribe.log, so a real Mac can report it.
+        AppLog.timing("launch→ready", ms: Date().timeIntervalSince(TachysEngine.processStart) * 1000,
+                      detail: "process start → dictation models loaded\(warm && changed ? " + warmed" : "")")
         Perf.log.info("Tachys launch→ready: \(Date().timeIntervalSince(TachysEngine.processStart) * 1000, format: .fixed(precision: 0))ms (process start → dictation models loaded\(warm && changed ? " + warmed" : "", privacy: .public))")
         }
     }

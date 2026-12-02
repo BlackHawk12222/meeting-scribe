@@ -155,13 +155,12 @@ struct MeetingsPage: View {
     private func open(_ id: UUID) { selected = id }
     private func back() { selected = nil }
 
-    private var hits: [UUID: String] {
-        Dictionary(store.search(query).map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a })
-    }
-
     private var dashboardPage: some View {
-        let found = hits
-        let shown = store.meetings.filter { query.isEmpty || found[$0.id] != nil }.sorted { $0.date > $1.date }
+        // 0.9: results in ranked order (MeetingSearch), all meetings newest first otherwise.
+        let ranked = query.isEmpty ? [] : store.search(query)
+        let found = Dictionary(ranked.map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a })
+        let byID = Dictionary(store.meetings.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let shown = query.isEmpty ? store.meetings.sorted { $0.date > $1.date } : ranked.compactMap { byID[$0.id] }
         let dash = store.meetingsDashboard()
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {

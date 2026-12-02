@@ -337,32 +337,14 @@ final class Store: ObservableObject {
 
     /// Meetings whose title, transcript, notes or speaker names contain `query`,
     /// each with a short snippet around the first hit.
+    /// 0.9: every word in titles, notes, transcripts and people, ranked (MeetingSearch.swift).
     func search(_ query: String) -> [(id: UUID, snippet: String)] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return [] }
-        func hit(_ text: String) -> String? {
-            guard let r = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
-            let start = text.index(r.lowerBound, offsetBy: -40, limitedBy: text.startIndex) ?? text.startIndex
-            let end = text.index(r.upperBound, offsetBy: 60, limitedBy: text.endIndex) ?? text.endIndex
-            let prefix = start > text.startIndex ? "…" : ""
-            let suffix = end < text.endIndex ? "…" : ""
-            return prefix + String(text[start..<end]) + suffix
-        }
-        var out: [(UUID, String)] = []
-        for m in meetings {
-            if let s = hit(m.title) { out.append((m.id, s)); continue }
-            if let n = m.notes {
-                let notesText = ([n.summary] + n.keyPoints + n.actionItems.map { "\($0.task) (\($0.owner))" })
-                    .joined(separator: " · ")
-                if let s = hit(notesText) { out.append((m.id, "Notes: " + s)); continue }
-            }
-            if let u = m.utterances.first(where: { hit($0.text) != nil }), let s = hit(u.text) {
-                out.append((m.id, "\(displayName(m, key: u.speakerKey)): " + s)); continue
-            }
-            let names = m.clusters.compactMap { person($0.personID)?.name }.joined(separator: ", ")
-            if let s = hit(names) { out.append((m.id, "People: " + s)) }
-        }
-        return out.map { (id: $0.0, snippet: $0.1) }
+        searchHits(query).map { (id: $0.id, snippet: $0.snippet) }
+    }
+
+    func searchHits(_ query: String) -> [MeetingSearch.Hit] {
+        MeetingSearch.search(query, meetings: meetings, name: { self.displayName($0, key: $1) },
+                             people: { m in m.clusters.compactMap { self.person($0.personID)?.name } })
     }
 
     // MARK: - Dictation history

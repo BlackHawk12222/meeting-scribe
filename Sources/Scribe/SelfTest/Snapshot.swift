@@ -11,6 +11,7 @@
 
 import AppKit
 import SwiftUI
+import PDFKit
 
 @MainActor
 enum Snapshot {
@@ -245,6 +246,8 @@ enum Snapshot {
         // 0.7.6 Settings › Learning with INVENTED sample data (no real fixes, no audio): learned fix-ups,
         // suggestions, and 23 minutes of saved corrections (JSON stubs in the sample store's folder).
         made += await learningShots(store: store, dir: dir)
+        // 0.9: the 0.8 + 0.9 screens (too loud, unsure words, call label, decisions, search, export).
+        made += await shots090(store: store, meetingID: meetingID, dir: dir, nightSize: nightSize)
         // 0.7.2 targeted CI: only the Night/Daylight screens (+ the smallest window size).
         if CommandLine.arguments.contains("--quick") {
             made += await serverCapture(env(ContentView(section: .home)), size: NSSize(width: 900, height: 600),
@@ -424,6 +427,55 @@ enum Snapshot {
     }
 
     /// Listening / Thinking / Done / Problem, horizontal on top, vertical below, zoomed 2x.
+    /// 0.9 screenshots: capsule "too loud", live meeting meter "too loud", the transcript with faint
+    /// unsure words and the call label, notes with decisions, search results, Settings › Meetings
+    /// (Auto / On / Off) and the first page of the PDF export.
+    private static func shots090(store: Store, meetingID: UUID, dir: URL, nightSize: NSSize) async -> [String] {
+        var made: [String] = []
+        let tape = LevelTape(); tape.fillPreview(seconds: 4.2)
+        made += await serverCapture(overlayStage(OverlayCapsule(mode: .listening, tape: tape, elapsed: 4, previewSpin: 1, tooLoud: true), zoom: 3),
+                                    size: NSSize(width: 1100, height: 240), name: "S090_capsule_too_loud", dir: dir, titled: false)
+        let liveTape = LevelTape(); liveTape.fillPreview(seconds: 30)
+        for dark in [false, true] {
+            made += await serverCapture(env(ContentView(section: .meetings,
+                                                        livePreview: LivePreview(elapsed: 312, tape: liveTape, tooLoud: true))),
+                                        size: nightSize, name: "S090_meeting_live_too_loud" + (dark ? "_dark" : "_light"),
+                                        dir: dir, dark: dark, chrome: true)
+        }
+        MeetingDetailView.startTab = .transcript
+        for dark in [false, true] {
+            made += await serverCapture(env(ContentView(initialSelection: .meeting(meetingID))), size: nightSize,
+                                        name: "S090_transcript_unsure_call" + (dark ? "_dark" : "_light"), dir: dir, dark: dark, chrome: true)
+        }
+        MeetingDetailView.startTab = .notes
+        made += await serverCapture(env(ContentView(initialSelection: .meeting(meetingID))), size: NSSize(width: 1280, height: 1100),
+                                    name: "S090_notes_decisions_light", dir: dir, chrome: true)
+        for dark in [false, true] {
+            made += await serverCapture(env(MeetingsPage(selected: .constant(nil), query: .constant("thursday"))
+                                                .frame(width: nightSize.width, height: nightSize.height).background(Night.canvas)),
+                                        size: nightSize, name: "S090_search_results" + (dark ? "_dark" : "_light"), dir: dir, dark: dark)
+        }
+        made += await serverCapture(env(ContentView(section: .settings, settingsPane: .meetings)), size: nightSize,
+                                    name: "S090_settings_meetings_light", dir: dir, chrome: true)
+        // PDF export, page 1, rendered by PDFKit.
+        if let m = store.meetings.first(where: { $0.id == meetingID }) {
+            let pdf = Exporter.pdf(m) { store.displayName(m, key: $0) }
+            if let doc = PDFDocument(data: pdf), let page = doc.page(at: 0) {
+                let img = page.thumbnail(of: NSSize(width: 1224, height: 1584), for: .mediaBox)
+                let url = dir.appendingPathComponent("S090_export_pdf_page1.png")
+                if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                   let png = rep.representation(using: .png, properties: [:]), (try? png.write(to: url)) != nil {
+                    made.append(url.lastPathComponent)
+                }
+                print("snapshot S090_export_pdf_page1: \(doc.pageCount) pages, \(pdf.count) bytes")
+            }
+            let md = Exporter.markdown(m) { store.displayName(m, key: $0) }
+            let mdURL = dir.appendingPathComponent("S090_export.md")
+            if (try? md.write(to: mdURL, atomically: true, encoding: .utf8)) != nil { made.append(mdURL.lastPathComponent) }
+        }
+        return made
+    }
+
     private static func capsuleSheet(dark: Bool) -> some View {
         let tape = LevelTape(); tape.fillPreview(seconds: 4.2)
         let modes: [OverlayMode] = [.listening, .transcribing, .message("Pasted into Notes", failure: false),
@@ -746,11 +798,26 @@ enum Snapshot {
                           ActionItem(task: "Test the earlier first turn in autonomous on Saturday", owner: "Sam"),
                           ActionItem(task: "Write up intake changes and test results in the notebook", owner: "Speaker 4", done: true)],
             method: .rules, createdAt: now, seconds: 0.01,
-            note: "Sample data for screenshots.")
+            note: "Sample data for screenshots.",
+            decisions: ["Reprint the roller hub with tighter slots (Priya)", "Meet again Monday for full matches (Alex)"])
         var m = Meeting(id: mID, title: "Robotics build meeting", date: cal.date(byAdding: .hour, value: -2, to: now)!,
                         duration: t, audioFileName: "sample.wav")
         m.status = .done
         m.utterances = utterances
+        // 0.9 snapshots: Speaker 4 is on the call (0.8 "call" label), and every 6th word is unsure.
+        clusters[3].isCall = true
+        clusters[3].key = "call:S4"
+        m.utterances = m.utterances.map { u in var u = u; if u.speakerKey == "S4" { u.speakerKey = "call:S4" }; return u }
+        var words: [Word] = []
+        for u in m.utterances {
+            let ws = u.text.split(separator: " ")
+            let step = (u.end - u.start) / Double(max(ws.count, 1))
+            for (i, w) in ws.enumerated() {
+                words.append(Word(start: u.start + Double(i) * step, end: u.start + Double(i + 1) * step - 0.01,
+                                  text: String(w), confidence: (words.count % 6 == 5) ? 0.3 : 0.95))
+            }
+        }
+        m.words = words
         m.clusters = clusters
         m.processingSeconds = t / 9
         m.notes = notes
