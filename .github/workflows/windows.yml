@@ -168,6 +168,7 @@ jobs:
           if (Test-Path $exe) { throw "uninstall left Scribe.exe behind" }
 
       - name: UI screenshots (synthetic demo data, limited user)
+        id: shots
         continue-on-error: true
         timeout-minutes: 8
         run: |
@@ -205,15 +206,22 @@ jobs:
           Get-ChildItem ci-out\shots | Format-Table Name, Length
 
       - name: Terminal install (pasted block, limited user, from this commit)
+        id: paste_install
+        continue-on-error: true
         timeout-minutes: 30
         run: |
           $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
           $env:SCRIBE_NO_LAUNCH = "1"
           $log = Join-Path $env:USERPROFILE "scribe-paste-install.log"
           $enc = python tests\paste_block.py install\terminal-install.txt INSTALL --log $log
+          # A pasted block runs in a fresh Windows PowerShell; don't hand it pwsh 7's module path (CI only).
+          $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
           python tests\run_limited.py --timeout 1500 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc
           $code = $LASTEXITCODE
+          $env:PSModulePath = $savedPath
           if (Test-Path $log) { Copy-Item $log ci-out\paste-install.log; Get-Content $log -Tail 60 }
+          $pl = Join-Path $env:TEMP "scribe-python-install.log"
+          if (Test-Path $pl) { Copy-Item $pl ci-out\python-install.log; Select-String -Path $pl -Pattern "error|failed|0x8" | Select-Object -Last 15 | Out-Host }
           $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
           $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
           $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
@@ -224,6 +232,9 @@ jobs:
           if ($code -ne 0 -or -not $res.venv -or -not $res.shortcut -or $res.shortcut_args -ne "-m scribe_win") { throw "pasted install failed ($code)" }
 
       - name: Authenticode report of the terminal install (every .exe/.dll/.pyd)
+        id: sig_report
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
         run: |
           $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
           $base = (Get-Content (Join-Path $venv "pyvenv.cfg") | Where-Object { $_ -match '^home\s*=' }) -replace '^home\s*=\s*', ''
@@ -237,6 +248,9 @@ jobs:
           python tests\sig_report.py ci-out\sig.json ci-out\windows-sac-dll-report.md --root "VENV=$venv" --root "PYTHON=$base" --note $note
 
       - name: Smoke run from the terminal install (pythonw -m scribe_win, limited user)
+        id: paste_smoke
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
         run: |
           $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
           $out = Join-Path $env:USERPROFILE "scribe-paste-smoke.json"
@@ -250,6 +264,9 @@ jobs:
           if ($code -ne 0) { throw "smoke run from the terminal install failed ($code)" }
 
       - name: Terminal update + uninstall (pasted blocks, limited user), then install again in Constrained Language Mode
+        id: paste_more
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
         timeout-minutes: 25
         run: |
           $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
@@ -261,8 +278,10 @@ jobs:
             $a = @("tests\paste_block.py", "install\terminal-install.txt", $name, "--log", $log)
             if ($clm) { $a += "--clm" }
             $enc = python @a
+            $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
             python tests\run_limited.py --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc | Out-Host
             $c = $LASTEXITCODE
+            $env:PSModulePath = $savedPath
             if (Test-Path $log) { Copy-Item $log "ci-out\paste-$tag.log"; Write-Host "--- $tag"; Get-Content $log -Tail 25 | Out-Host }
             return $c
           }
@@ -281,6 +300,9 @@ jobs:
               $r.clm_install_exit -ne 0 -or -not $r.clm_shortcut -or $r.clm_shortcut_args -ne "-m scribe_win") { throw "terminal update/uninstall/CLM install check failed" }
           # leave no Scribe data behind for the MSIX test
           Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Clean up the terminal install's data before the MSIX test
+        run: Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Build the MSIX (unsigned, for the Microsoft Store)
         env:
@@ -376,6 +398,17 @@ jobs:
           "{0:N0} bytes unpacked" -f ((Get-ChildItem dist\Scribe -Recurse -File | Measure-Object Length -Sum).Sum)
           Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
           (Get-FileHash Scribe-Windows.zip -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.zip.sha256
+
+      - name: Results of the steps allowed to fail
+        if: always()
+        run: |
+          $o = [ordered]@{ screenshots = "${{ steps.shots.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
+                           authenticode_report = "${{ steps.sig_report.outcome }}"; terminal_smoke = "${{ steps.paste_smoke.outcome }}";
+                           terminal_update_uninstall_clm = "${{ steps.paste_more.outcome }}" }
+          New-Item -ItemType Directory -Force ci-out | Out-Null
+          $o | ConvertTo-Json | Tee-Object -FilePath ci-out\soft-steps.json
+          $bad = $o.Keys | Where-Object { $o[$_] -ne "success" }
+          if ($bad) { throw "these steps did not pass: $($bad -join ', ')" }
 
       - uses: actions/upload-artifact@v4
         if: always()

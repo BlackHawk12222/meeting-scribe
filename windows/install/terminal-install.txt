@@ -4,7 +4,8 @@ How: open PowerShell (Start > type "PowerShell" > open it; not "as administrator
 below from "& {" to the last "}", paste it into the PowerShell window and press Enter.
 
 What it does: installs Python 3.12 from python.org just for your account if you don't have it
-(winget, or python.org's signed installer), makes a private Python environment in
+(python.org's signed installer, checked before it runs; without the
+all-users "py" launcher, which would need admin), makes a private Python environment in
 %LOCALAPPDATA%\Scribe\venv, installs Scribe and its pinned parts from GitHub (branch "windows"),
 downloads the two small speaker models, adds Start menu > Scribe (it runs the signed python.org
 pythonw.exe with "-m scribe_win"), then starts Scribe. On first start Scribe downloads its speech
@@ -18,19 +19,15 @@ if ($env:SCRIBE_SRC) { $src = $env:SCRIBE_SRC }
 $dir = "$env:LOCALAPPDATA\Scribe"; $venv = "$dir\venv"; $vpy = "$venv\Scripts\python.exe"
 $py = @("$env:LOCALAPPDATA\Programs\Python\Python312\python.exe", "$env:ProgramFiles\Python312\python.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $py) {
-  Write-Host 'Installing Python 3.12 for your account only (no admin)...'
-  if (Get-Command winget -ErrorAction SilentlyContinue) {
-    try { winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host } catch { }
-  }
+  Write-Host 'Installing Python 3.12 from python.org for your account only (no admin)...'
   $py = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
-  if (-not (Test-Path $py)) {
-    $inst = "$env:TEMP\python-3.12.10-amd64.exe"
-    Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $inst -UseBasicParsing
-    $sig = Get-AuthenticodeSignature $inst
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Python Software Foundation*') { throw "The Python installer's signature didn't check out ($($sig.Status)). Stopped." }
-    Start-Process $inst -Wait -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=0', 'Include_launcher=0', 'Include_test=0', 'Shortcuts=0'
-    Remove-Item $inst -ErrorAction SilentlyContinue
-  }
+  $inst = "$env:TEMP\python-3.12.10-amd64.exe"
+  Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $inst -UseBasicParsing
+  $sig = Get-AuthenticodeSignature $inst
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Python Software Foundation*') { throw "The Python installer's signature didn't check out ($($sig.Status)). Stopped." }
+  $p = Start-Process $inst -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=0', 'Include_launcher=0', 'InstallLauncherAllUsers=0', 'PrependPath=0', 'Include_test=0', 'Shortcuts=0', '/log', "`"$env:TEMP\scribe-python-install.log`""
+  Write-Host "Python installer exit code: $($p.ExitCode)"
+  Remove-Item $inst -ErrorAction SilentlyContinue
   if (-not (Test-Path $py)) { throw 'Python did not install. Install Python 3.12 from python.org (for your account) and paste this again.' }
 }
 Write-Host "Python: $py"
