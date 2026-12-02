@@ -112,7 +112,20 @@ jobs:
           Copy-Item $out ci-out\privcheck-limited.json
           $j = Get-Content $out | ConvertFrom-Json
           if ($code -ne 0 -or -not $j.pass) { throw "privcheck failed ($code)" }
-          if ($j.is_admin -or $j.elevated -or $j.integrity -ne "medium") { throw "test process was not a limited user: $($j | ConvertTo-Json -Compress)" }
+          # The Safer token keeps the runner token's elevation flag, but the Administrators group is
+          # deny-only, admin privileges are gone and the integrity level is Medium. Proof that it
+          # can't do admin things: the probe below must be refused HKLM and Program Files writes.
+          if ($j.is_admin -or $j.integrity -ne "medium") { throw "test process was not a limited user: $($j | ConvertTo-Json -Compress)" }
+          $py = (Get-Command python).Source
+          $probeScript = (Resolve-Path tests\admin_probe.py).Path
+          python tests\run_limited.py --normal --timeout 60 -- $py $probeScript (Join-Path $PWD "ci-out\admin-probe-runner.json")
+          $probe = Join-Path $appdata "probe.json"
+          python tests\run_limited.py --timeout 60 -- $py $probeScript $probe
+          Copy-Item $probe ci-out\admin-probe-limited.json
+          $pj = Get-Content $probe | ConvertFrom-Json
+          Get-Content ci-out\admin-probe-runner.json
+          Get-Content $probe
+          if ($pj.hklm_write -eq "allowed" -or $pj.program_files_write -eq "allowed") { throw "the limited token can still do admin things" }
 
       - name: Non-admin smoke run (full app, tray, hook, model, one dictation)
         run: |
@@ -143,7 +156,7 @@ jobs:
           if ($code -ne 0 -or -not (Test-Path $exe) -or -not $uninst -or $hklm) { if (Test-Path $log) { Get-Content $log -Tail 60 }; throw "per-user install failed" }
           $un = Get-ChildItem $dir -Filter "unins*.exe" | Select-Object -First 1
           python tests\run_limited.py --timeout 180 -- $un.FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          Start-Sleep -Seconds 5
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 2 }
           "uninstall exe_left=$(Test-Path $exe)" | Tee-Object -Append -FilePath ci-out\install-test.txt
           if (Test-Path $exe) { throw "uninstall left Scribe.exe behind" }
 
