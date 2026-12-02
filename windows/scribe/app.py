@@ -743,6 +743,12 @@ def main(argv=None) -> int:
     qapp.setWindowIcon(app_icon())
     load_fonts()
 
+    if args.screenshots or args.smoke:
+        # Test modes: if the UI ever hangs, write every thread's stack to hang.txt and exit.
+        import faulthandler
+
+        _hang = open(app_dir() / "hang.txt", "w", encoding="utf-8")  # noqa: SIM115
+        faulthandler.dump_traceback_later(max(60.0, args.seconds + 30 if args.smoke else 200.0), exit=True, file=_hang)
     if args.screenshots:
         from .shots import take_screenshots
 

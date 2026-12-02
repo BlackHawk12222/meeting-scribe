@@ -130,8 +130,8 @@ class MainWindow(QMainWindow):
             self.logo.setPixmap(pm)
         else:
             self.logo.setText("S")
-        for p in self.pages.values():
-            p.refresh()
+        if hasattr(self, "current"):
+            self.pages[self.current].refresh()
 
     def go(self, key: str):
         self.current = key

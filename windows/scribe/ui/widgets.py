@@ -282,18 +282,16 @@ class PosterTile(QWidget):
 
 
 class Heatmap(QWidget):
+    CELL = 15
+
     def __init__(self):
         super().__init__()
         self.grid: list[list[int]] = [[0] * 7 for _ in range(26)]
         self.start = dt.date.today()
-        self.setMinimumHeight(128)
+        # Fixed cell size: a height that depended on the width could fight the scroll bar
+        # (taller -> scroll bar -> narrower -> shorter -> no scroll bar -> wider ...).
+        self.setFixedHeight(18 + 7 * (self.CELL + 3))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def resizeEvent(self, e):
-        cell = (self.width() - 30 - 3 * 26) / 26
-        cell = max(8.0, min(cell, 15.0))
-        self.setFixedHeight(int(18 + 7 * (cell + 3)))
-        super().resizeEvent(e)
 
     def set(self, grid, start):
         self.grid, self.start = grid, start
@@ -305,7 +303,7 @@ class Heatmap(QWidget):
         cols = len(self.grid)
         left = 30
         gap = 3
-        cell = max(4.0, min((self.width() - left - gap * cols) / cols, (self.height() - 18 - gap * 7) / 7))
+        cell = max(4.0, min(float(self.CELL), (self.width() - left - gap * cols) / cols))
         vals = [v for c in self.grid for v in c if v]
         mx = max(vals) if vals else 1
         f = QFont(FONT)

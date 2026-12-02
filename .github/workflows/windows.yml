@@ -169,7 +169,12 @@ jobs:
           $suite = Get-Content ci-out\selftest-suite.json | ConvertFrom-Json
           $mj = $suite.meeting_suite.files.meeting_json
           python tests\run_limited.py --timeout 240 -- dist\Scribe\Scribe.exe --screenshots $shots --meeting-json $mj
-          if ($LASTEXITCODE -ne 0) { throw "screenshots failed" }
+          $code = $LASTEXITCODE
+          $log = Join-Path $appdata "Scribe\scribe.log"
+          if (Test-Path $log) { Copy-Item $log ci-out\shots-scribe.log; Get-Content $log -Tail 30 }
+          $hang = Join-Path $appdata "Scribe\hang.txt"
+          if ((Test-Path $hang) -and (Get-Item $hang).Length -gt 0) { Copy-Item $hang ci-out\shots-hang.txt; Get-Content $hang }
+          if ($code -ne 0) { throw "screenshots failed ($code)" }
           New-Item -ItemType Directory -Force ci-out\shots | Out-Null
           Copy-Item (Join-Path $shots "*") ci-out\shots\
           Get-ChildItem ci-out\shots | Format-Table Name, Length

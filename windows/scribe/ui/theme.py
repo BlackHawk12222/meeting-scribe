@@ -74,6 +74,7 @@ QWidget#Rail {{ background: {c['rail']}; border-right: 1px solid {c['line']}; }}
 QWidget#TopBar {{ background: {c['canvas']}; border-bottom: 1px solid {c['line']}; }}
 QWidget#SideList {{ background: {c['rail']}; border-right: 1px solid {c['line']}; }}
 QFrame#Card {{ background: {c['surface']}; border: 1px solid {c['line']}; border-radius: {R_CARD}px; }}
+QFrame#Row {{ background: transparent; border: none; border-bottom: 1px solid {c['line']}; }}
 QFrame#Notice {{ background: {c['surface']}; border: 1px solid {c['line']}; border-radius: {R_CARD}px; }}
 QLabel {{ background: transparent; }}
 QLabel#PageTitle {{ font-size: 24px; font-weight: 600; }}

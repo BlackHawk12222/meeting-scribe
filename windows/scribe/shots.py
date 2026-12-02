@@ -94,9 +94,11 @@ def take_screenshots(qapp, out: Path, meeting_json: str | None) -> int:
             w.go(page)
             if page == "settings":
                 w.pages["settings"].open("Dictation")
+            t0 = time.time()
             _pump(qapp, 1200)
             name = out / f"{page}-{theme}.png"
             w.grab().save(str(name))
+            log.info("screenshot %s (%.1fs)", name.name, time.time() - t0)
             saved.append(name.name)
     # capsule states on a plain backdrop
     states = [("listening", "Listening"), ("thinking", "Thinking"), ("done", "Pasted into Notepad"),

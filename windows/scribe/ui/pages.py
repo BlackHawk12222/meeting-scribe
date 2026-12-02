@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
@@ -221,7 +221,8 @@ class HistoryPage(Page):
         self.refresh()
 
     def _row(self, d, color):
-        w = QWidget()
+        w = QFrame()
+        w.setObjectName("Row")
         h = QHBoxLayout(w)
         h.setContentsMargins(10, 10, 6, 10)
         h.setSpacing(10)
@@ -240,9 +241,6 @@ class HistoryPage(Page):
         h.addWidget(icon_button("copy", "Copy", lambda: QGuiApplication.clipboard().setText(d.text)), 0, Qt.AlignmentFlag.AlignTop)
         h.addWidget(icon_button("edit", "Edit", lambda: self._edit(d)), 0, Qt.AlignmentFlag.AlignTop)
         h.addWidget(icon_button("trash", "Delete", lambda: self._delete(d)), 0, Qt.AlignmentFlag.AlignTop)
-        w.setStyleSheet(f"border-bottom: 1px solid {T['line']};")
-        for c in w.findChildren(QWidget):
-            c.setStyleSheet("border: none;")
         return w
 
     def _edit(self, d):
@@ -584,6 +582,7 @@ class DictionaryPage(Page):
         self.term_grid = QGridLayout()
         self.term_grid.setHorizontalSpacing(6)
         self.term_grid.setVerticalSpacing(6)
+        self.term_grid.setColumnStretch(6, 1)
         self.boost.add(self.term_grid)
         self.term_edit = QLineEdit()
         self.term_edit.setPlaceholderText("Add a word or name")
@@ -629,7 +628,7 @@ class DictionaryPage(Page):
             hl.setSpacing(0)
             hl.addWidget(chip(t))
             hl.addWidget(icon_button("close", f"Remove {t}", lambda _c=False, x=t: self._remove_term(x), size=12))
-            self.term_grid.addWidget(w, i // 5, i % 5)
+            self.term_grid.addWidget(w, i // 6, i % 6)
         clear_layout(self.fix_box)
         if not self.app.settings.dictionary:
             self.fix_box.addWidget(label("No fix-ups yet. Example: “sweet you eye” → “SwiftUI”.", "Meta"))
