@@ -1,0 +1,96 @@
+Scribe for Windows: install from the terminal (free, no admin, no Scribe.exe)
+
+How: open PowerShell (Start > type "PowerShell" > open it; not "as administrator"), copy ONE block
+below from "& {" to the last "}", paste it into the PowerShell window and press Enter.
+
+What it does: installs Python 3.12 from python.org just for your account if you don't have it
+(winget, or python.org's signed installer), makes a private Python environment in
+%LOCALAPPDATA%\Scribe\venv, installs Scribe and its pinned parts from GitHub (branch "windows"),
+downloads the two small speaker models, adds Start menu > Scribe (it runs the signed python.org
+pythonw.exe with "-m scribe_win"), then starts Scribe. On first start Scribe downloads its speech
+model (about 600 MB). No .exe from Scribe and no script file is involved.
+
+==== INSTALL ====
+& {
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$src = 'https://github.com/BlackHawk12222/meeting-scribe/archive/refs/heads/windows.zip'
+if ($env:SCRIBE_SRC) { $src = $env:SCRIBE_SRC }
+$dir = "$env:LOCALAPPDATA\Scribe"; $venv = "$dir\venv"; $vpy = "$venv\Scripts\python.exe"
+$py = @("$env:LOCALAPPDATA\Programs\Python\Python312\python.exe", "$env:ProgramFiles\Python312\python.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $py) {
+  Write-Host 'Installing Python 3.12 for your account only (no admin)...'
+  if (Get-Command winget -ErrorAction SilentlyContinue) {
+    try { winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Host } catch { }
+  }
+  $py = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
+  if (-not (Test-Path $py)) {
+    $inst = "$env:TEMP\python-3.12.10-amd64.exe"
+    Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe' -OutFile $inst -UseBasicParsing
+    $sig = Get-AuthenticodeSignature $inst
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Python Software Foundation*') { throw "The Python installer's signature didn't check out ($($sig.Status)). Stopped." }
+    Start-Process $inst -Wait -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=0', 'Include_launcher=0', 'Include_test=0', 'Shortcuts=0'
+    Remove-Item $inst -ErrorAction SilentlyContinue
+  }
+  if (-not (Test-Path $py)) { throw 'Python did not install. Install Python 3.12 from python.org (for your account) and paste this again.' }
+}
+Write-Host "Python: $py"
+New-Item -ItemType Directory -Force $dir | Out-Null
+if (-not (Test-Path $vpy)) { & $py -m venv $venv; if ($LASTEXITCODE -ne 0) { throw 'Could not make the Python environment.' } }
+Write-Host 'Installing Scribe and its parts (a few minutes)...'
+& $vpy -m pip install --disable-pip-version-check --no-warn-script-location --upgrade "scribe-win @ $src#subdirectory=windows"
+if ($LASTEXITCODE -ne 0) { throw 'pip install failed (see above).' }
+& $vpy -m scribe_win --fetch-speaker-models | Out-Null
+$lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+try {
+  $ico = & $vpy -c "import scribe, os; print(os.path.join(os.path.dirname(scribe.__file__), 'data', 'Scribe.ico'))"
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+  $s.TargetPath = "$venv\Scripts\pythonw.exe"; $s.Arguments = '-m scribe_win'; $s.WorkingDirectory = $dir
+  $s.IconLocation = "$ico,0"; $s.Description = 'Scribe: hold a key, talk, and it types'; $s.Save()
+} catch {
+  & $vpy -m scribe_win --make-shortcut | Out-Null
+}
+if (-not (Test-Path $lnk)) { throw 'Could not make the Start menu shortcut.' }
+Write-Host 'Done: Scribe is in your Start menu.'
+if (-not $env:SCRIBE_NO_LAUNCH) { Start-Process "$venv\Scripts\pythonw.exe" -ArgumentList '-m', 'scribe_win' -WorkingDirectory $dir }
+}
+==== END INSTALL ====
+
+==== UPDATE ====
+& {
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$src = 'https://github.com/BlackHawk12222/meeting-scribe/archive/refs/heads/windows.zip'
+if ($env:SCRIBE_SRC) { $src = $env:SCRIBE_SRC }
+$dir = "$env:LOCALAPPDATA\Scribe"; $vpy = "$dir\venv\Scripts\python.exe"
+if (-not (Test-Path $vpy)) { throw 'Scribe (terminal install) is not installed for this account. Paste the INSTALL block instead.' }
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like '*scribe_win*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+& $vpy -m pip install --disable-pip-version-check --no-warn-script-location --upgrade --force-reinstall --no-deps "scribe-win @ $src#subdirectory=windows"
+if ($LASTEXITCODE -ne 0) { throw 'Update failed (see above).' }
+& $vpy -m pip install --disable-pip-version-check --no-warn-script-location "scribe-win @ $src#subdirectory=windows"
+if ($LASTEXITCODE -ne 0) { throw 'Update failed (see above).' }
+Write-Host 'Scribe is up to date.'
+if (-not $env:SCRIBE_NO_LAUNCH) { Start-Process "$dir\venv\Scripts\pythonw.exe" -ArgumentList '-m', 'scribe_win' -WorkingDirectory $dir }
+}
+==== END UPDATE ====
+
+==== UNINSTALL ====
+& {
+$dir = "$env:LOCALAPPDATA\Scribe"
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like '*scribe_win*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scribe.lnk" -ErrorAction SilentlyContinue
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$v = (Get-ItemProperty $run -ErrorAction SilentlyContinue).Scribe
+if ($v -like '*scribe_win*') { Remove-ItemProperty $run -Name Scribe -ErrorAction SilentlyContinue }
+Remove-Item "$dir\venv" -Recurse -Force -ErrorAction SilentlyContinue
+if (Test-Path "$dir\venv") { Write-Host 'Some files were in use; close Scribe and paste this again.' } else { Write-Host 'Scribe is removed.' }
+Write-Host "Your history, meetings and settings are still in $dir. To delete them too, paste:  Remove-Item `"$dir`" -Recurse -Force"
+Write-Host 'Python 3.12 stays installed (remove it in Settings > Apps if you like).'
+}
+==== END UNINSTALL ====
+
+Notes
+- Everything goes in your own folders (%LOCALAPPDATA%\Scribe, your Start menu); no admin prompt.
+- SCRIBE_SRC / SCRIBE_NO_LAUNCH are only for automated tests; you don't need them.
+- Smart App Control: python.org's python.exe/pythonw.exe are signed; some DLLs in the installed
+  parts are not (see the signature report). Whether Smart App Control lets those load has not been
+  tested on a PC with Smart App Control turned on.

@@ -1,0 +1,43 @@
+# Scribe for Windows, installable from source:
+#   python -m pip install "scribe-win @ https://github.com/BlackHawk12222/meeting-scribe/archive/refs/heads/windows.zip#subdirectory=windows"
+#   pythonw -m scribe_win
+# Dependencies are pinned exactly (same list as requirements-source.txt) so every install gets the
+# same wheels, and the same DLLs, that CI checked (see the Authenticode report step in windows.yml).
+[build-system]
+requires = ["setuptools>=69,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scribe-win"
+dynamic = ["version"]
+description = "Scribe for Windows: hold a key, talk, and the words are typed where your cursor is (on-device)."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "sherpa-onnx==2.0.3",
+    "sherpa-onnx-core==2.0.3",
+    "numpy==2.5.5",
+    "sounddevice==0.5.6",
+    "soundcard==0.4.6",
+    "cffi==2.1.1",
+    "pycparser==3.12",
+    "pynput==1.8.2",
+    "six==1.17.0",
+    "PySide6-Essentials==6.12.1",
+    "shiboken6==6.12.1",
+]
+
+[tool.setuptools]
+packages = ["scribe", "scribe.ui", "scribe_win"]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "scribe.__version__"}
+
+[tool.setuptools.package-data]
+scribe = ["data/words.txt.gz", "data/Scribe.ico"]
+
+# Not Python packages: installed to <venv>/share/scribe-win (scribe.config.resource_path looks there).
+[tool.setuptools.data-files]
+"share/scribe-win" = ["NOTICE.txt", "README.txt"]
+"share/scribe-win/licenses" = ["licenses/Apache-2.0.txt", "licenses/CC-BY-4.0.txt", "licenses/GPL-3.0.txt", "licenses/LGPL-3.0.txt", "licenses/PSF-Python.txt", "licenses/Unlicense-english-words.txt", "licenses/cffi-MIT.txt", "licenses/licenses.json", "licenses/numpy-BSD.txt", "licenses/onnxruntime-MIT.txt", "licenses/portaudio-MIT.txt", "licenses/pyannote-segmentation-MIT.txt", "licenses/pycparser-BSD.txt", "licenses/soundcard-BSD.txt", "licenses/sounddevice-MIT.txt"]
+"share/scribe-win/brand" = ["brand/rail-logo-dark@2x.png", "brand/rail-logo-light@2x.png"]

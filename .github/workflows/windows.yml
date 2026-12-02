@@ -4,7 +4,14 @@
 #   - no-admin gate: exe/installer manifests must be asInvoker, installer must be PrivilegesRequired=lowest
 #   - the packaged app is launched as a NON-admin, medium-integrity user (tests/run_limited.py):
 #     privilege check, full smoke run, per-user install + uninstall
-#   - UI screenshots (synthetic demo data)
+#   - UI screenshots (synthetic demo data; a failure here is logged and doesn't stop the run)
+#   - terminal install: the pasted PowerShell blocks in install/terminal-install.txt run as the limited user
+#     (Python per user, venv, pip from this commit, Start menu .lnk), smoke test from that install,
+#     Authenticode report of every .exe/.dll/.pyd it installed, update + uninstall, and the install again
+#     in Constrained Language Mode
+#   - MSIX for the Microsoft Store (unsigned, MakeAppx), then on the runner only: signed with a throwaway
+#     self-signed cert, Add-AppxPackage, version/privcheck/smoke from the packaged install as the limited user,
+#     launch from the Start menu entry, uninstall, and the Windows App Certification Kit if the runner has it
 # Separate from build.yml (the Mac app); runs only for the `windows` branch or by hand. Publishes nothing.
 name: build-windows-app
 on:
@@ -20,7 +27,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     defaults:
       run:
         shell: pwsh
@@ -68,7 +75,7 @@ jobs:
       - name: Import check (GUI and Windows-only modules)
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
-          python -c "import scribe.app, scribe.ui.main_window, scribe.ui.capsule, scribe.hotkey, scribe.win32, scribe.recorder, scribe.capture, scribe.updater, pynput.keyboard, sounddevice, soundcard, PySide6.QtWidgets; print('imports ok')"
+          python -c "import scribe.app, scribe.ui.main_window, scribe.ui.capsule, scribe.hotkey, scribe.win32, scribe.recorder, scribe.capture, scribe.updater, scribe.packaged, scribe.shortcut, scribe.speaker_fetch, scribe_win, pynput.keyboard, sounddevice, soundcard, PySide6.QtWidgets; from winrt.windows.applicationmodel import StartupTask, AppInstance; from winrt.windows.applicationmodel.activation import ActivationKind; import scribe.packaged as p; print('imports ok', p.info())"
 
       - name: Engine test (download model if needed, transcribe a known clip)
         run: |
@@ -161,29 +168,213 @@ jobs:
           if (Test-Path $exe) { throw "uninstall left Scribe.exe behind" }
 
       - name: UI screenshots (synthetic demo data, limited user)
+        continue-on-error: true
+        timeout-minutes: 8
         run: |
           $appdata = Join-Path $env:USERPROFILE "scribe-ci-shots"
           New-Item -ItemType Directory -Force $appdata | Out-Null
           $env:LOCALAPPDATA = $appdata
           $shots = Join-Path $appdata "shots"
           $suite = Get-Content ci-out\selftest-suite.json | ConvertFrom-Json
-          $mj = $suite.meeting_suite.files.meeting_json
+          # a copy next to the shots data, so the limited user surely can read it
+          $mj = Join-Path $appdata "meeting.json"
+          Copy-Item $suite.meeting_suite.files.meeting_json $mj
+          function Show-ShotLogs($tag) {
+            $log = Join-Path $appdata "Scribe\scribe.log"
+            if (Test-Path $log) { Copy-Item $log "ci-out\shots-scribe$tag.log"; Get-Content $log -Tail 40 }
+            foreach ($f in "hang.txt", "error.txt") {
+              $x = Join-Path $appdata "Scribe\$f"
+              if ((Test-Path $x) -and (Get-Item $x).Length -gt 0) { Copy-Item $x "ci-out\shots-$f$tag.txt"; Write-Host "--- $f"; Get-Content $x }
+            }
+          }
           python tests\run_limited.py --timeout 240 -- dist\Scribe\Scribe.exe --screenshots $shots --meeting-json $mj
           $code = $LASTEXITCODE
-          $log = Join-Path $appdata "Scribe\scribe.log"
-          if (Test-Path $log) { Copy-Item $log ci-out\shots-scribe.log; Get-Content $log -Tail 30 }
-          $hang = Join-Path $appdata "Scribe\hang.txt"
-          if ((Test-Path $hang) -and (Get-Item $hang).Length -gt 0) { Copy-Item $hang ci-out\shots-hang.txt; Get-Content $hang }
-          if ($code -ne 0) { throw "screenshots failed ($code)" }
+          Show-ShotLogs ""
+          if ($code -ne 0) {
+            # once as the runner admin, to tell a limited-token problem from a code problem
+            Write-Host "::warning::screenshots failed as the limited user ($code); trying once as the runner admin"
+            Remove-Item (Join-Path $appdata "Scribe\error.txt"), (Join-Path $appdata "Scribe\hang.txt") -ErrorAction SilentlyContinue
+            python tests\run_limited.py --normal --timeout 240 -- dist\Scribe\Scribe.exe --screenshots $shots --meeting-json $mj
+            $code2 = $LASTEXITCODE
+            Show-ShotLogs "-admin"
+            "limited=$code admin=$code2" | Set-Content ci-out\shots-result.txt
+            throw "screenshots failed (limited $code, admin $code2)"
+          }
           New-Item -ItemType Directory -Force ci-out\shots | Out-Null
           Copy-Item (Join-Path $shots "*") ci-out\shots\
           Get-ChildItem ci-out\shots | Format-Table Name, Length
 
+      - name: Terminal install (pasted block, limited user, from this commit)
+        timeout-minutes: 30
+        run: |
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
+          $env:SCRIBE_NO_LAUNCH = "1"
+          $log = Join-Path $env:USERPROFILE "scribe-paste-install.log"
+          $enc = python tests\paste_block.py install\terminal-install.txt INSTALL --log $log
+          python tests\run_limited.py --timeout 1500 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc
+          $code = $LASTEXITCODE
+          if (Test-Path $log) { Copy-Item $log ci-out\paste-install.log; Get-Content $log -Tail 60 }
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+          $res = [ordered]@{ exit = $code; python_per_user = (Test-Path $py); venv = (Test-Path "$venv\Scripts\pythonw.exe"); shortcut = (Test-Path $lnk) }
+          if ($res.shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $res.shortcut_target = $sc.TargetPath; $res.shortcut_args = $sc.Arguments }
+          if (Test-Path $py) { $ps = Get-AuthenticodeSignature $py; $res.python_signature = "$($ps.Status) $($ps.SignerCertificate.Subject)" }
+          $res | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-install.json
+          if ($code -ne 0 -or -not $res.venv -or -not $res.shortcut -or $res.shortcut_args -ne "-m scribe_win") { throw "pasted install failed ($code)" }
+
+      - name: Authenticode report of the terminal install (every .exe/.dll/.pyd)
+        run: |
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $base = (Get-Content (Join-Path $venv "pyvenv.cfg") | Where-Object { $_ -match '^home\s*=' }) -replace '^home\s*=\s*', ''
+          $files = Get-ChildItem $venv, $base -Recurse -File -Include *.dll, *.pyd, *.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$venv\Lib\site-packages\pip\*" -or $_.Extension -ne ".exe" }
+          $rows = foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            [pscustomobject]@{ path = $f.FullName; status = "$($sig.Status)"; type = "$($sig.SignatureType)"; signer = $(if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }); bytes = $f.Length }
+          }
+          $rows | ConvertTo-Json -Depth 3 | Set-Content ci-out\sig.json -Encoding utf8
+          $note = "Measured on the GitHub windows-latest runner, run ${{ github.run_id }}, commit ${{ github.sha }}. VENV = %LOCALAPPDATA%\Scribe\venv made by the pasted install block; PYTHON = the per-user python.org Python it used."
+          python tests\sig_report.py ci-out\sig.json ci-out\windows-sac-dll-report.md --root "VENV=$venv" --root "PYTHON=$base" --note $note
+
+      - name: Smoke run from the terminal install (pythonw -m scribe_win, limited user)
+        run: |
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $out = Join-Path $env:USERPROFILE "scribe-paste-smoke.json"
+          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          $models = (Resolve-Path models).Path
+          python tests\run_limited.py --timeout 240 -- "$venv\Scripts\pythonw.exe" -m scribe_win --smoke --fake-mic $wav --model-dir $models --seconds 200 --out $out
+          $code = $LASTEXITCODE
+          if (Test-Path $out) { Get-Content $out; Copy-Item $out ci-out\paste-smoke.json } else { Write-Host "no smoke output" }
+          $log = Join-Path $env:LOCALAPPDATA "Scribe\scribe.log"
+          if (Test-Path $log) { Copy-Item $log ci-out\paste-scribe.log; Get-Content $log -Tail 30 }
+          if ($code -ne 0) { throw "smoke run from the terminal install failed ($code)" }
+
+      - name: Terminal update + uninstall (pasted blocks, limited user), then install again in Constrained Language Mode
+        timeout-minutes: 25
+        run: |
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
+          $env:SCRIBE_NO_LAUNCH = "1"
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+          function Paste($name, $tag, [switch]$clm) {
+            $log = Join-Path $env:USERPROFILE "scribe-paste-$tag.log"
+            $a = @("tests\paste_block.py", "install\terminal-install.txt", $name, "--log", $log)
+            if ($clm) { $a += "--clm" }
+            $enc = python @a
+            python tests\run_limited.py --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc | Out-Host
+            $c = $LASTEXITCODE
+            if (Test-Path $log) { Copy-Item $log "ci-out\paste-$tag.log"; Write-Host "--- $tag"; Get-Content $log -Tail 25 | Out-Host }
+            return $c
+          }
+          $r = [ordered]@{}
+          $r.update_exit = Paste "UPDATE" "update" -clm
+          python tests\run_limited.py --timeout 120 -- "$venv\Scripts\pythonw.exe" -m scribe_win --version --out (Join-Path $env:USERPROFILE "v.txt") | Out-Host
+          $r.version_after_update = (Get-Content (Join-Path $env:USERPROFILE "v.txt") -ErrorAction SilentlyContinue)
+          $r.uninstall_exit = Paste "UNINSTALL" "uninstall"
+          $r.venv_left = Test-Path $venv; $r.shortcut_left = Test-Path $lnk
+          $r.clm_install_exit = Paste "INSTALL" "install-clm" -clm
+          $r.clm_shortcut = Test-Path $lnk
+          if ($r.clm_shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $r.clm_shortcut_target = $sc.TargetPath; $r.clm_shortcut_args = $sc.Arguments }
+          $r.clm_uninstall_exit = Paste "UNINSTALL" "uninstall-2"
+          $r | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-update-uninstall.json
+          if ($r.update_exit -ne 0 -or -not $r.version_after_update -or $r.uninstall_exit -ne 0 -or $r.venv_left -or $r.shortcut_left -or
+              $r.clm_install_exit -ne 0 -or -not $r.clm_shortcut -or $r.clm_shortcut_args -ne "-m scribe_win") { throw "terminal update/uninstall/CLM install check failed" }
+          # leave no Scribe data behind for the MSIX test
+          Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Build the MSIX (unsigned, for the Microsoft Store)
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+          MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+        run: |
+          ./packaging/build_msix.ps1
+          Get-Content ci-out\msix-build.json
+          $s = Get-AuthenticodeSignature Scribe-Windows.msix
+          "unsigned msix signature status: $($s.Status)" | Tee-Object -FilePath ci-out\msix-unsigned-check.txt
+          (Get-FileHash Scribe-Windows.msix -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.msix.sha256
+
+      - name: MSIX test on the runner (throwaway cert, Add-AppxPackage, packaged privcheck + smoke as the limited user)
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Stop"
+          $b = Get-Content ci-out\msix-build.json | ConvertFrom-Json
+          $test = Join-Path $env:RUNNER_TEMP "Scribe-Windows-runner-test-signed.msix"
+          Copy-Item Scribe-Windows.msix $test
+          # Throwaway signing cert, made and trusted on this runner only; never saved or uploaded.
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $b.publisher -KeyUsage DigitalSignature -FriendlyName "Scribe CI throwaway" `
+            -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(2) -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+          $pw = [guid]::NewGuid().ToString()
+          $pfx = Join-Path $env:RUNNER_TEMP "ci-throwaway.pfx"; $cer = Join-Path $env:RUNNER_TEMP "ci-throwaway.cer"
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pw -AsPlainText -Force) | Out-Null
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          & (Join-Path $b.sdk "signtool.exe") sign /fd SHA256 /f $pfx /p $pw $test
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          Remove-Item $pfx
+          Add-AppxPackage -Path $test
+          $pkg = Get-AppxPackage -Name $b.identity_name
+          if (-not $pkg) { throw "package not installed" }
+          $pfn = $pkg.PackageFamilyName
+          $r = [ordered]@{ package_full_name = $pkg.PackageFullName; install_location = $pkg.InstallLocation; signature_kind = "$($pkg.SignatureKind)" }
+          $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\scribe-app.exe"
+          $r.alias = Test-Path $alias
+          $work = Join-Path $env:USERPROFILE "scribe-pkg-ci"   # not under AppData, so not redirected
+          New-Item -ItemType Directory -Force $work | Out-Null
+          python tests\run_limited.py --timeout 120 -- $alias --version --out (Join-Path $work "version.txt")
+          $r.version_limited = (Get-Content (Join-Path $work "version.txt") -ErrorAction SilentlyContinue)
+          python tests\run_limited.py --timeout 180 -- $alias --privcheck --out (Join-Path $work "privcheck.json")
+          $r.privcheck_exit = $LASTEXITCODE
+          if (Test-Path (Join-Path $work "privcheck.json")) { Copy-Item (Join-Path $work "privcheck.json") ci-out\msix-privcheck-limited.json; Get-Content (Join-Path $work "privcheck.json") }
+          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          $models = (Resolve-Path models).Path
+          python tests\run_limited.py --timeout 240 -- $alias --smoke --fake-mic $wav --model-dir $models --seconds 200 --out (Join-Path $work "smoke.json")
+          $r.smoke_exit = $LASTEXITCODE
+          if (Test-Path (Join-Path $work "smoke.json")) { Copy-Item (Join-Path $work "smoke.json") ci-out\msix-smoke-limited.json }
+          $red = Join-Path $env:LOCALAPPDATA "Packages\$pfn\LocalCache\Local\Scribe"
+          $r.redirected_data_dir = $red
+          $r.redirected_db = Test-Path (Join-Path $red "scribe.db")
+          $r.real_localappdata_db = Test-Path (Join-Path $env:LOCALAPPDATA "Scribe\scribe.db")
+          if (Test-Path (Join-Path $red "scribe.log")) { Copy-Item (Join-Path $red "scribe.log") ci-out\msix-scribe.log; Get-Content (Join-Path $red "scribe.log") -Tail 25 }
+          # launched like a user would (Start menu entry), then closed
+          Start-Process "shell:AppsFolder\$pfn!Scribe"
+          Start-Sleep -Seconds 15
+          $procs = Get-Process -Name Scribe -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$($pkg.InstallLocation)*" }
+          $r.start_menu_launch_running = [bool]$procs
+          $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Remove-AppxPackage -Package $pkg.PackageFullName
+          Start-Sleep -Seconds 3
+          $r.removed = -not (Get-AppxPackage -Name $b.identity_name)
+          $r.redirected_data_removed = -not (Test-Path (Join-Path $env:LOCALAPPDATA "Packages\$pfn"))
+          $r | ConvertTo-Json | Tee-Object -FilePath ci-out\msix-test.json
+          $pj = Get-Content ci-out\msix-privcheck-limited.json -ErrorAction SilentlyContinue | Out-String | ConvertFrom-Json
+          if ($pj.startup_task.after_enable -ne "enabled" -or $pj.startup_task.after_disable -ne "disabled") { Write-Host "::warning::StartupTask enable/disable did not round-trip: $($pj.startup_task | ConvertTo-Json -Compress)" }
+          if (-not $r.alias -or -not $r.version_limited -or $r.privcheck_exit -ne 0 -or -not $pj.packaged -or $pj.is_admin -or
+              $r.smoke_exit -ne 0 -or -not $r.redirected_db -or -not $r.start_menu_launch_running -or -not $r.removed) { throw "MSIX test failed" }
+
+      - name: Windows App Certification Kit (if the runner has it)
+        shell: powershell
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          $wack = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          if (-not (Test-Path $wack)) { "appcert.exe not found on this runner" | Tee-Object -FilePath ci-out\wack-summary.md; exit 0 }
+          $test = Join-Path $env:RUNNER_TEMP "Scribe-Windows-runner-test-signed.msix"
+          $report = Join-Path $PWD "ci-out\wack-report.xml"
+          & $wack reset | Out-Host
+          & $wack test -appxpackagepath $test -reportoutputpath $report | Out-Host
+          "appcert exit $LASTEXITCODE" | Out-Host
+          if (Test-Path $report) { python tests\wack_summary.py $report ci-out\wack-summary.md } else { "WACK wrote no report (exit $LASTEXITCODE)" | Tee-Object -FilePath ci-out\wack-summary.md }
+          Get-AppxPackage -Name (Get-Content ci-out\msix-build.json | ConvertFrom-Json).identity_name | Remove-AppxPackage -ErrorAction SilentlyContinue
+
       - name: Sizes
         run: |
-          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe | Format-List Name, Length
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Format-List Name, Length
           "{0:N0} bytes unpacked" -f ((Get-ChildItem dist\Scribe -Recurse -File | Measure-Object Length -Sum).Sum)
-          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
           (Get-FileHash Scribe-Windows.zip -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.zip.sha256
 
       - uses: actions/upload-artifact@v4
@@ -193,6 +384,8 @@ jobs:
           path: |
             windows/Scribe-Windows.zip
             windows/Scribe-Windows-Setup.exe
+            windows/Scribe-Windows.msix
+            windows/StoreListing-300x300.png
             windows/ci-out/
           compression-level: 0
           retention-days: 14

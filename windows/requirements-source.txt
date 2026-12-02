@@ -1,0 +1,12 @@
+# Exact pins for the from-source install (same as pyproject.toml [project] dependencies).
+sherpa-onnx==2.0.3
+sherpa-onnx-core==2.0.3
+numpy==2.5.5
+sounddevice==0.5.6
+soundcard==0.4.6
+cffi==2.1.1
+pycparser==3.12
+pynput==1.8.2
+six==1.17.0
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1

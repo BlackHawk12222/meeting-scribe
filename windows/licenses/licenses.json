@@ -115,6 +115,14 @@
      "license": "BSD 3-Clause",
      "url": "https://github.com/eliben/pycparser",
      "file": "pycparser-BSD.txt"
+    },
+    {
+     "name": "PyWinRT",
+     "dist": "winrt-runtime",
+     "license": "MIT",
+     "url": "https://github.com/pywinrt/pywinrt",
+     "file": "pywinrt-MIT.txt",
+     "note": "Microsoft Store (MSIX) build only: turns start-at-login on and off."
     }
    ]
   },

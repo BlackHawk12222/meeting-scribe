@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
                                QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import __version__, meetings as mt, textpipe, win32
+from .. import __version__, meetings as mt, packaged, textpipe, win32
 from ..config import HOTKEYS, PASTE_METHODS, app_dir, resource_path
 from .theme import APP_COLORS, POSTER, SPEAKER_COLORS, T
 from .widgets import (Avatar, BarList, Card, Dot, Heatmap, LevelMeter, PosterTile, chip, fmt_int, hbox,
@@ -772,19 +772,30 @@ class SettingsPage(Page):
         c.add(row)
         v.addWidget(c)
         c2 = Card("Startup")
-        c2.add(self._check("Start Scribe when I sign in to Windows", "start_at_login", self.app.apply_start_at_login,
-                           "Adds Scribe to your own startup list (HKEY_CURRENT_USER\\…\\Run). No admin rights needed; "
-                           "you can also turn it off in Task Manager › Startup apps."))
+        if packaged.is_packaged():
+            st = packaged.startup_state()
+            self.app.settings.start_at_login = st in ("enabled", "enabled_by_policy")
+            c2.add(self._check("Start Scribe when I sign in to Windows", "start_at_login", self.app.apply_start_at_login,
+                               "Off until you turn it on. No admin rights needed; you can also change it in "
+                               "Settings › Apps › Startup."))
+        else:
+            c2.add(self._check("Start Scribe when I sign in to Windows", "start_at_login", self.app.apply_start_at_login,
+                               "Adds Scribe to your own startup list (HKEY_CURRENT_USER\\…\\Run). No admin rights needed; "
+                               "you can also turn it off in Task Manager › Startup apps."))
         v.addWidget(c2)
         c3 = Card("Your data")
-        c3.add(label(f"Everything Scribe keeps is in {app_dir()}: settings, history, meetings, the speech model and "
+        where = packaged.visible_dir(app_dir())
+        extra = (" (Windows keeps this app's copy of %LOCALAPPDATA%\\Scribe there; it is removed when you "
+                 "uninstall Scribe)") if packaged.is_packaged() else ""
+        c3.add(label(f"Everything Scribe keeps is in {where}{extra}: settings, history, meetings, the speech model and "
                      "the log. Nothing is sent anywhere.", "Secondary", wrap=True))
         c3.add(self._check("Keep the text of my dictations in History", "keep_history", None,
                            "When off, History keeps only word counts for your stats."))
         op = QPushButton("Open the folder")
-        op.clicked.connect(lambda: os.startfile(str(app_dir())) if hasattr(os, "startfile") else None)
+        op.clicked.connect(lambda: os.startfile(str(packaged.visible_dir(app_dir()))) if hasattr(os, "startfile") else None)
         lg = QPushButton("Open the log")
-        lg.clicked.connect(lambda: os.startfile(str(app_dir() / "scribe.log")) if hasattr(os, "startfile") else None)
+        lg.clicked.connect(lambda: os.startfile(str(packaged.visible_dir(app_dir()) / "scribe.log"))
+                           if hasattr(os, "startfile") else None)
         dl = QPushButton("Delete all dictation history")
         dl.clicked.connect(self._delete_history)
         c3.add(hbox(op, lg, dl, "stretch"))
@@ -911,6 +922,13 @@ class SettingsPage(Page):
         v.addWidget(label("Updates", "PageTitle"))
         c = Card("Scribe for Windows")
         c.add(label(f"Version {__version__}", "Headline"))
+        from ..app import updates_off_reason
+
+        off = updates_off_reason()
+        if off:  # MSIX (Store updates it) or a from-source install (update command)
+            c.add(label(off, "Secondary", wrap=True))
+            v.addWidget(c)
+            return
         c.add(self._check("Check for updates once a day", "check_updates"))
         self.up_status = label(self.app.update_status, "Secondary", wrap=True)
         c.add(self.up_status)

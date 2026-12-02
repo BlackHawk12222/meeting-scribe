@@ -440,6 +440,8 @@ def exe_command(extra: str = "--background") -> str:
 
     script = os.path.abspath(sys.argv[0])
     pyw = sys.executable.replace("python.exe", "pythonw.exe")
+    if os.path.basename(os.path.dirname(script)) == "scribe_win" and script.endswith("__main__.py"):
+        return f'"{pyw}" -m scribe_win {extra}'.strip()  # installed from source (pip): pythonw -m scribe_win
     return f'"{pyw}" "{script}" {extra}'.strip()
 
 

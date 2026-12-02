@@ -23,12 +23,27 @@ import time
 import traceback
 from pathlib import Path
 
-from . import APP_NAME, __version__, win32
+from . import APP_NAME, __version__, packaged, win32
 from .config import (Settings, app_dir, meetings_dir, models_dir, resource_path, setup_logging,
                      speaker_models_dir, updates_dir)
 from .model import Transcriber, ensure_model, is_installed, model_path, read_wav
 
 log = logging.getLogger("scribe")
+
+STORE_UPDATES = "Updates come from the Microsoft Store."
+SOURCE_UPDATES = ("Installed from source: to update, paste the update command from the install instructions "
+                  "into PowerShell.")
+
+
+def updates_off_reason() -> str | None:
+    """Why the built-in updater is off (MSIX: the Store updates it; source install: pip does), or None."""
+    from .config import installed_from_source
+
+    if packaged.is_packaged():
+        return STORE_UPDATES
+    if installed_from_source():
+        return SOURCE_UPDATES
+    return None
 
 
 def _qt():
@@ -252,6 +267,20 @@ class Controller:
         self.apply_theme_setting()
 
     def apply_start_at_login(self, on: bool):
+        if packaged.is_packaged():
+            # MSIX: the package's StartupTask (HKCU\\...\\Run writes would be virtualized away).
+            st = packaged.startup_set(on)
+            log.info("start at login (startup task) %s: %s", "on" if on else "off", st)
+            if on and st != "enabled":
+                self.settings.start_at_login = False
+                self.settings.save()
+                _, _, QtWidgets = _qt()
+                QtWidgets.QMessageBox.information(
+                    self.window, "Scribe",
+                    "Windows didn't let Scribe turn this on by itself"
+                    + (" because it was switched off in Startup apps" if st == "disabled_by_user" else "")
+                    + ". You can turn it on in Settings › Apps › Startup.")
+            return
         ok = win32.run_at_login_set(on, win32.exe_command("--background"))
         log.info("start at login %s: %s", "on" if on else "off", "ok" if ok else "failed")
 
@@ -535,6 +564,10 @@ class Controller:
     def check_updates(self, manual: bool):
         from . import updater
 
+        off = updates_off_reason()  # MSIX: the Store updates it; source install: the update command
+        if off:
+            self.update_status = off
+            return
         if not manual:
             stamp = app_dir() / "last-update-check"
             try:
@@ -572,7 +605,7 @@ class Controller:
         _, _, QtWidgets = _qt()
         p = self._update_pending or updater.pending(updates_dir())
         target = updater.app_folder()
-        if not p or target is None:
+        if packaged.is_packaged() or not p or target is None:
             QtWidgets.QMessageBox.information(self.window, "Scribe", "No update is waiting (or Scribe is running from source).")
             return
         if not updater.folder_writable(target):
@@ -643,7 +676,7 @@ def privileges() -> dict:
 
 def privcheck(out: str | None) -> int:
     """Everything Scribe does that touches the system, as the current (non-admin) user."""
-    res: dict = {"version": __version__, **privileges()}
+    res: dict = {"version": __version__, **privileges(), **packaged.info()}
     ok = True
     try:
         p = app_dir() / "privcheck.tmp"
@@ -653,14 +686,24 @@ def privcheck(out: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["localappdata_write"] = f"failed: {e}"
         ok = False
-    name = "ScribePrivcheck"
-    cmd = win32.exe_command("--background")
-    on = win32.run_at_login_set(True, cmd, name)
-    got = win32.run_at_login_get(name)
-    off = win32.run_at_login_set(False, cmd, name)
-    res["hkcu_run_set"] = bool(on and got == cmd)
-    res["hkcu_run_removed"] = bool(off and win32.run_at_login_get(name) is None)
-    ok &= res["hkcu_run_set"] and res["hkcu_run_removed"]
+    if packaged.is_packaged():
+        res["data_dir"] = str(app_dir())
+        res["data_dir_outside_view"] = str(packaged.visible_dir(app_dir()))
+        before = packaged.startup_state()
+        on_st = packaged.startup_set(True)
+        off_st = packaged.startup_set(False)
+        res["startup_task"] = {"before": before, "after_enable": on_st, "after_disable": off_st}
+        # reported, not part of pass: Windows may want the user's OK to enable it
+        res["updater"] = "off (Microsoft Store updates the package)"
+    else:
+        name = "ScribePrivcheck"
+        cmd = win32.exe_command("--background")
+        on = win32.run_at_login_set(True, cmd, name)
+        got = win32.run_at_login_get(name)
+        off = win32.run_at_login_set(False, cmd, name)
+        res["hkcu_run_set"] = bool(on and got == cmd)
+        res["hkcu_run_removed"] = bool(off and win32.run_at_login_get(name) is None)
+        ok &= res["hkcu_run_set"] and res["hkcu_run_removed"]
     try:
         from pynput import keyboard
 
@@ -696,7 +739,53 @@ def privcheck(out: str | None) -> int:
     return 0 if ok else 1
 
 
+def _crash_report(where: str) -> None:
+    """Log an uncaught error (windowed builds have no console) and keep a copy in error.txt."""
+    text = traceback.format_exc()
+    try:
+        log.error("%s stopped with an error:\n%s", where, text)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        (app_dir() / "error.txt").write_text(text, encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _hard_exit(code: int) -> None:
+    """Test modes: flush the log and leave without interpreter/Qt teardown (it can hang on Windows)."""
+    try:
+        logging.shutdown()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sys.stdout and sys.stdout.flush()
+        sys.stderr and sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    os._exit(int(code) if isinstance(code, int) else 1)
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    test_mode = any(a in ("--screenshots", "--smoke") for a in argv)
+    try:
+        code = _main(argv)
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001
+        # Uncaught: a windowed PyInstaller exe would show a modal traceback box and sit there (that
+        # was the CI "hang" in --screenshots). Log it instead; in test modes, exit at once.
+        _crash_report("Scribe")
+        if test_mode:
+            _hard_exit(70)
+        raise
+    if test_mode:
+        _hard_exit(code)
+    return code
+
+
+def _main(argv) -> int:
     p = argparse.ArgumentParser(prog="Scribe", allow_abbrev=False)
     p.add_argument("--version", action="store_true")
     p.add_argument("--background", action="store_true", help="start in the tray without opening the window")
@@ -711,6 +800,10 @@ def main(argv=None) -> int:
     p.add_argument("--model-dir", help="folder that holds (or will hold) the speech model")
     p.add_argument("--out", help="write test results to this file")
     p.add_argument("--download-model", action="store_true", help="download the speech model and exit")
+    p.add_argument("--make-shortcut", action="store_true",
+                   help="(from-source install) create Start menu > Scribe for pythonw -m scribe_win and exit")
+    p.add_argument("--fetch-speaker-models", action="store_true",
+                   help="download the two small speaker models (meetings) into %%LOCALAPPDATA%%\\Scribe\\models and exit")
     args, rest = p.parse_known_args(argv)
 
     if args.version:
@@ -720,11 +813,23 @@ def main(argv=None) -> int:
             print(__version__)
         return 0
     setup_logging()
-    log.info("Scribe %s (%s)", __version__, json.dumps(privileges()))
+    log.info("Scribe %s (%s)", __version__, json.dumps({**privileges(), **packaged.info()}))
     if args.download_model:
         ensure_model(Path(args.model_dir) if args.model_dir else models_dir(),
                      progress=lambda st, fr, de: print(f"\r{st} {de}      ", end="", flush=True) if sys.stdout else None)
         return 0
+    if args.make_shortcut:
+        from .shortcut import start_menu_shortcut
+
+        lnk = start_menu_shortcut()
+        log.info("shortcut written: %s", lnk)
+        if sys.stdout is not None:
+            print(lnk)
+        return 0
+    if args.fetch_speaker_models:
+        from .speaker_fetch import fetch
+
+        return fetch(models_dir())
     if args.selftest:
         return selftest(args.selftest, args.model_dir, args.out)
     if args.selftest_suite:
@@ -752,7 +857,11 @@ def main(argv=None) -> int:
     if args.screenshots:
         from .shots import take_screenshots
 
-        return take_screenshots(qapp, Path(args.screenshots), args.meeting_json)
+        try:
+            return take_screenshots(qapp, Path(args.screenshots), args.meeting_json)
+        except Exception:  # noqa: BLE001
+            _crash_report("screenshots")
+            return 70
 
     if not args.smoke and not win32.single_instance():
         QtWidgets.QMessageBox.information(None, "Scribe", "Scribe is already running. Look for its icon in the system tray.")
@@ -761,6 +870,7 @@ def main(argv=None) -> int:
         from .shots import run_smoke
 
         return run_smoke(qapp, Controller, args)
+    background = args.background or packaged.launched_at_login()
     ctl = Controller(qapp)
-    ctl.start(show_window=not args.background)
+    ctl.start(show_window=not background)
     return qapp.exec()

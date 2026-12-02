@@ -78,9 +78,22 @@ def speaker_models_dir() -> Path:
 
 
 def resource_path(name: str) -> Path:
-    """A file shipped next to the app (works both from source and from the PyInstaller build)."""
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    return base / name
+    """A file shipped with the app. Looks in: the PyInstaller/MSIX folder, the source tree (windows/),
+    scribe/data, and <venv>/share/scribe-win (a pip install from source puts licenses/brand there)."""
+    here = Path(__file__).resolve().parent
+    bases = []
+    if getattr(sys, "_MEIPASS", None):
+        bases.append(Path(sys._MEIPASS))  # type: ignore[attr-defined]
+    bases += [here.parent, here / "data", Path(sys.prefix) / "share" / "scribe-win"]
+    for b in bases:
+        if (b / name).exists():
+            return b / name
+    return bases[0] / name
+
+
+def installed_from_source() -> bool:
+    """Running from a pip install / source tree (python -m scribe_win), not the frozen exe or MSIX."""
+    return not getattr(sys, "frozen", False)
 
 
 THEMES = ("system", "light", "dark")

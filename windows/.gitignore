@@ -10,3 +10,4 @@ Scribe-Windows-Setup.exe
 selftest*.txt
 *.json.out
 ci-out/
+*.egg-info/

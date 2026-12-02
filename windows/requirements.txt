@@ -4,3 +4,9 @@ sounddevice>=0.4.6
 soundcard>=0.4.3
 pynput>=1.7.6
 PySide6-Essentials>=6.7,<6.13
+# MSIX build only (start-at-login through the package's StartupTask; PyWinRT, MIT). Not needed from source.
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.ApplicationModel==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.ApplicationModel.Activation==4!10.0.28000.2957; sys_platform == "win32"

@@ -42,6 +42,30 @@ python packaging\fetch_speaker_models.py speaker-models   # optional, for speake
 python run_scribe.py
 ```
 
+## Terminal install (no Scribe.exe, no admin)
+
+`install/terminal-install.txt` has three PowerShell blocks to paste (install, update, uninstall). The
+install block puts Python 3.12 (python.org, per user) in place if needed, makes
+`%LOCALAPPDATA%\Scribe\venv`, pip-installs this folder from the `windows` branch with exact pins
+(`pyproject.toml`, same list as `requirements-source.txt`), fetches the speaker models and adds
+Start menu › Scribe (`pythonw.exe -m scribe_win`). The built-in updater is off for this kind of
+install (the update block updates it). CI runs the exact blocks as a limited user, once in
+Constrained Language Mode, and writes an Authenticode report of every .exe/.dll/.pyd installed
+(`ci-out/windows-sac-dll-report.md`).
+
+## Microsoft Store (MSIX)
+
+`packaging/build_msix.ps1` turns `dist\Scribe` into an unsigned `Scribe-Windows.msix`
+(full-trust desktop app, `runFullTrust` + microphone, StartupTask off until the user turns it on,
+`scribe-app.exe` alias). Identity comes from the repository variables `MSIX_IDENTITY_NAME`,
+`MSIX_PUBLISHER`, `MSIX_PUBLISHER_DISPLAY_NAME`, `MSIX_DISPLAY_NAME` (placeholders
+`SCRIBE-PLACEHOLDER.Scribe` / `CN=SCRIBE-PLACEHOLDER` until set). When packaged, the self-updater is
+off (the Store updates it), start at login uses the StartupTask, and data that Scribe writes to
+`%LOCALAPPDATA%\Scribe` really lands in `%LOCALAPPDATA%\Packages\<PackageFamilyName>\LocalCache\Local\Scribe`
+(Settings › Your data shows and opens that folder; Windows deletes it on uninstall). CI signs a copy
+with a throwaway self-signed certificate on the runner only, installs it, runs the tests from the
+packaged install, and runs the App Certification Kit if the runner has it.
+
 ## Test and build
 
 ```powershell
