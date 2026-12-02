@@ -4,7 +4,7 @@
   @IDENTITY_NAME@ / @PUBLISHER@ / @PUBLISHER_DISPLAY_NAME@ come from the GitHub repository variables
   MSIX_IDENTITY_NAME / MSIX_PUBLISHER / MSIX_PUBLISHER_DISPLAY_NAME (Partner Center > Product identity).
   Until those are set, the placeholders SCRIBE-PLACEHOLDER.Scribe / CN=SCRIBE-PLACEHOLDER are used.
-  Full-trust desktop app (runFullTrust); asInvoker; no allowElevation; nothing needs admin.
+  Full-trust desktop app (runFullTrust); asInvoker; never asks to elevate; nothing needs admin.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"

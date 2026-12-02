@@ -40,7 +40,7 @@ $m = $m.Replace("@IDENTITY_NAME@", (Esc $idName)).Replace("@PUBLISHER@", (Esc $p
 $m = $m.Replace("@PUBLISHER_DISPLAY_NAME@", (Esc $pubDisplay)).Replace("@DISPLAY_NAME@", (Esc $display))
 $m = $m.Replace("@VERSION@", $version)
 if ($m -match "@[A-Z_]+@") { throw "unfilled placeholder in AppxManifest.xml" }
-if ($m -match "allowElevation") { throw "the manifest must not ask for elevation" }
+if ($m -match 'Name="allowElevation"') { throw "the manifest must not ask for elevation" }
 $null = [xml]$m  # well-formed?
 [System.IO.File]::WriteAllText((Join-Path $layout "AppxManifest.xml"), $m, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Identity Name=$idName Publisher=$publisher Version=$version"

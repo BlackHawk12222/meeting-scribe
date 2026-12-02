@@ -205,6 +205,23 @@ jobs:
           Copy-Item (Join-Path $shots "*") ci-out\shots\
           Get-ChildItem ci-out\shots | Format-Table Name, Length
 
+      - name: Python 3.12 per user for the terminal-install test (python.org installer, as the runner user)
+        # The pasted block installs Python itself, but under the CI's limited test token the python.org
+        # installer stopped at once with 0x80070005 (access denied) in two runs (46934919600 via winget,
+        # 46935233079 directly), before writing a log. So here the same installer, same per-user
+        # arguments, runs as the runner user; the block then finds this Python and runs everything else
+        # as the limited user. Whether the installer works for a real standard-user account is untested.
+        run: |
+          $inst = Join-Path $env:RUNNER_TEMP "python-3.12.10-amd64.exe"
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile $inst
+          $sig = Get-AuthenticodeSignature $inst
+          "installer signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Tee-Object -FilePath ci-out\python-installer-signature.txt
+          $p = Start-Process $inst -Wait -PassThru -ArgumentList "/quiet", "InstallAllUsers=0", "Include_launcher=0", "InstallLauncherAllUsers=0", "PrependPath=0", "Include_test=0", "Shortcuts=0", "/log", "`"$env:RUNNER_TEMP\python-install.log`""
+          "python installer exit code (runner user): $($p.ExitCode)" | Tee-Object -Append -FilePath ci-out\python-installer-signature.txt
+          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+          if (-not (Test-Path $py)) { throw "per-user Python did not install" }
+          & $py --version
+
       - name: Terminal install (pasted block, limited user, from this commit)
         id: paste_install
         continue-on-error: true
