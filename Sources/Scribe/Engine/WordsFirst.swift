@@ -24,7 +24,13 @@ enum WordsFirst {
         var embedMargin: Float = 0.08
         /// Skip runs whose words are all less sure than this (likely noise heard as words). 0 = keep all.
         var minConfidence: Float = 0
+        /// A run needs at least this many words.
+        var minWords = 1
+        /// A word counts for at most this long (a last piece can stretch over a pause).
+        var maxWordSeconds = Double.infinity
         static let standard = Options()
+        /// Fewer false alarms: no padding, tighter gaps, 2+ words, words capped at 0.6 s.
+        static let tight = Options(maxGap: 0.25, pad: 0, minRun: 0.2, minWords: 2, maxWordSeconds: 0.6)
     }
 
     /// Settings › Meetings switch (hidden default; see BENCHMARKS.md §L for why it is on or off).
@@ -51,7 +57,9 @@ enum WordsFirst {
         var runs: [Run] = []
         var current: Run?
         var lastEnd = -Double.infinity
-        for w in words.sorted(by: { $0.start < $1.start }) where w.end >= w.start {
+        for raw in words.sorted(by: { $0.start < $1.start }) where raw.end >= raw.start {
+            var w = raw
+            w.end = min(w.end, w.start + options.maxWordSeconds)
             let mid = (w.start + w.end) / 2
             if covered(mid, turns) {
                 if let c = current { runs.append(c); current = nil }
@@ -69,7 +77,7 @@ enum WordsFirst {
         }
         if let c = current { runs.append(c) }
         return runs.compactMap { r in
-            guard r.bestConfidence >= options.minConfidence else { return nil }
+            guard r.bestConfidence >= options.minConfidence, r.words >= options.minWords else { return nil }
             let a = max(0, r.start - options.pad), b = min(audioSeconds, r.end + options.pad)
             return b - a >= options.minRun ? Run(start: a, end: b, words: r.words, bestConfidence: r.bestConfidence) : nil
         }

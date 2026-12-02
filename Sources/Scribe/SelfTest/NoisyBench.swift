@@ -188,6 +188,7 @@ enum NoisyBench {
     ///   words_first       nearest speaker in time
     ///   words_first_emb   + voice embedding for runs ≥ 1 s (moves a run to a clearly better voice)
     ///   words_first_conf  nearest in time, but skip runs whose best word confidence < 0.5
+    ///   words_first_tight(_emb)  Options.tight (no padding, 2+ words, words capped at 0.6 s)
     static func wordsFirstVariants(audio y: [Float], diarized d: SpeechEngine.Diarized,
                                    ref: [SelfTest.RefSeg], limit: Double) async throws -> [String: Any] {
         let n = Int(limit / hop)
@@ -222,6 +223,18 @@ enum NoisyBench {
         var c = score(ref: ref, hyp: clip(sure), limit: limit)
         c["turns_added"] = sure.count - d.segments.count
         out["words_first_conf"] = c
+        let tight = await WordsFirst.fill(segments: d.segments, words: t.words, clusters: d.clusters,
+                                          audioSeconds: limit, options: .tight)
+        var g = score(ref: ref, hyp: clip(tight), limit: limit)
+        g["turns_added"] = tight.count - d.segments.count
+        out["words_first_tight"] = g
+        let tightVoice = await WordsFirst.fill(segments: d.segments, words: t.words, clusters: d.clusters,
+                                               audioSeconds: limit, options: .tight) { spans in
+            try await SpeechEngine.shared.embedSpans(samples: y, spans: spans)
+        }
+        out["words_first_tight_emb"] = score(ref: ref, hyp: clip(tightVoice), limit: limit)
+        let unsure = t.words.filter { ($0.confidence ?? 1) < UnsureWords.threshold }.count
+        out["unsure_word_share"] = Double(unsure) / Double(max(t.words.count, 1))
         return out
     }
 
