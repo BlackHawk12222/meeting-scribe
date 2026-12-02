@@ -66,6 +66,35 @@ all three counted background words and reduced primary edits from two to zero. T
 had no background matches with the setting off, so it does not measure overlapping-speaker removal.
 These are two synthetic arrangements of one sentence pair. The app filters whole speech chunks.
 
+## K. Scribe 0.8.0 Crowd mode — Apple voice processing
+
+[Targeted run 46777418880](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46777418880)
+tested commit `23f5611` on a GitHub Actions `macos-26-arm64` virtual Mac with no Neural Engine.
+The targeted checks cover a matching built-in default input, USB and Bluetooth rejection, and
+a missing or different default input. The hosted test exercises those rules using synthetic
+device records. There is no paired acoustic recording or WER measurement from this runner.
+
+**Decision:** Crowd mode stays off in the app pending a measured WER improvement. The
+software-mixed dictation suite sends samples straight to the recognizer. Apple voice processing
+sits on the live input node, so sending it the same files through the recognizer cannot measure
+the effect of enabling voice processing on the Mac's microphone.
+
+**Physical Mac procedure.** Set the same built-in microphone as the Scribe and macOS default
+input and grant microphone permission. Prepare a fixed, noisy dictation playlist with a matching
+plain-text reference. For comparison with the 0 dB target, use the LibriSpeech and DEMAND fixture
+mix at 0 dB. Play the playlist from an independent speaker with fixed placement and gain. Give the
+capture window enough time for the playlist plus the playback cue.
+
+```sh
+Scribe.app/Contents/MacOS/Scribe --selftest --suite targeted \
+  --crowd-mic-reference /path/to/reference.txt --crowd-mic-seconds 120
+```
+
+Replay the same playlist at each cue, first raw and then with Apple voice processing enabled.
+The test uses the same Parakeet v2 dictation path for both takes and emits word counts, edits, and
+WER under `targeted.v080.crowd_mic_acoustic`. Repeat the pair before deciding whether to ship.
+The playlist is a controlled acoustic playback of a software mix.
+
 ## H. Noisy room: voice detection, "who spoke when" and names in a crowd (Runner) — 0.6 dev, 2026-11-23/24
 **GitHub Actions macOS runner numbers. Measured on a GitHub Actions `macos-15` runner: `Apple M1 (Virtual)`, 3 cores, 7 GB RAM, macOS 15.8.2,
 Xcode 26.3 — a virtual Mac with no Neural Engine. Not a real Mac, and not a real noisy room:** the noise was
