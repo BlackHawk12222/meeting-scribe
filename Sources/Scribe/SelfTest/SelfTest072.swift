@@ -60,6 +60,9 @@ enum SelfTest072 {
         out["v081"] = a081.0; failures += a081.1
         let a090 = await SelfTest090.run()
         out["v090"] = a090.0; failures += a090.1
+        // 0.8.2: dictation listens the moment you press (MicCapture watchdog, config changes, linger).
+        let a082 = await SelfTest082.run()
+        out["v082"] = a082.0; failures += a082.1
         let dict = await dictationCheck()
         out["dictation_startup"] = dict.0; failures += dict.1
         // 0.7.3.1: meetings still work with FluidAudio's TTS data stripped from the app.

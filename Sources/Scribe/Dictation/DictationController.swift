@@ -185,6 +185,20 @@ final class DictationController: ObservableObject {
                 }
             }
         }
+        // 0.8.2: no audio even after a restart and a fallback mic → the capsule's problem state.
+        mic.onProblem = { [weak self] message in
+            MainActor.assumeIsolated {
+                guard let self, self.state == .listening else { return }
+                self.handsFree = false
+                self.ticker?.invalidate()
+                _ = self.mic.stop()
+                self.stopLiveFeed(cancel: true)
+                self.flash(.failed(message))
+            }
+        }
+        // 0.8.2: the mic keeps running ~1.5 s after a take, so a quick next press (double-tap
+        // hands-free, a retry) is instant and keeps the 0.4 s before the press. Not on Bluetooth.
+        mic.lingerSeconds = 1.5
         // Build the mic engine now (the mic stays off), so the first press doesn't pay for it.
         if Permissions.microphoneGranted { mic.prepare() }
         hotkeys.onHoldStart = { [weak self] in
@@ -262,23 +276,18 @@ final class DictationController: ObservableObject {
             }
             return
         }
-        let pressed = Date()
+        // 0.8.2: the press time is the key event's own time (a busy main thread can delay it).
+        let eventDelay = hotkeys.takePressDelay()
+        let pressed = Date().addingTimeInterval(-eventDelay)
         pressedAt = pressed
-        // 0.8.1: version line in scribe.log at the start of each dictation (off the main thread).
-        DispatchQueue.global(qos: .utility).async { AppLog.logVersion("dictation start") }
-        // Start the live voice detector before the mic so no audio is missed.
+        // 0.8.2: capture first. The live voice detector's feed exists before the mic starts (the
+        // stream buffers every slice until the detector runs, even while the models load), then
+        // the mic starts on its own queue; everything else comes after.
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
         liveFeed = continuation
         session = UUID()
         let mySession = session
-        sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice,
-                                                               person: store?.myPerson)
-        let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
-        liveConsumer = Task.detached(priority: .userInitiated) {
-            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts)
-            for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
-        }
-        mic.start { [weak self] error in
+        mic.start(pressedAt: pressed) { [weak self] error in
             MainActor.assumeIsolated {
                 guard let self, self.session == mySession else { return }
                 if let error {
@@ -291,6 +300,19 @@ final class DictationController: ObservableObject {
                 }
                 Perf.log.info("press → mic running: \(Date().timeIntervalSince(pressed) * 1000, format: .fixed(precision: 0))ms")
             }
+        }
+        if eventDelay > 0.05 {
+            let d = Int(eventDelay * 1000)
+            DispatchQueue.global(qos: .utility).async { AppLog.log("TIMING dictation: key event reached Scribe \(d) ms late (main thread busy)") }
+        }
+        // 0.8.1: version line in scribe.log at the start of each dictation (off the main thread).
+        DispatchQueue.global(qos: .utility).async { AppLog.logVersion("dictation start") }
+        sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice,
+                                                               person: store?.myPerson)
+        let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
+        liveConsumer = Task.detached(priority: .userInitiated) {
+            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts)
+            for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
         }
         hideWork?.cancel()
         // Remember where you are NOW (app + text box), so the words go there even if focus moves.
