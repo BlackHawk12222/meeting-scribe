@@ -46,6 +46,26 @@ software-mixed noise levels. The runner differs from Section H, so differences a
 the two runs do not isolate an app change. The recorded excerpts have different speakers,
 acoustics and overlap from AMI and do not represent calibrated SNR points.
 
+## J. Scribe 0.8.0 Only my voice — nearby-talker test
+
+[Targeted run 46774631678](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46774631678)
+tested commit `bbd8cd8` on a GitHub Actions `macos-26-arm64` virtual Mac with no Neural Engine,
+macOS 26.7.2 and Xcode 26.6. The fixture used software-mixed LibriSpeech test-clean audio with
+Parakeet v2 and Silero 0.75. The background utterance was 8 dB below the primary utterance by
+clip RMS. Enrollment used a separate recording of the primary speaker.
+
+| Mix | Background words, off → on | Primary WER, off → on |
+|---|---:|---:|
+| Background starts 1.5 s after primary clip | 3 → 0 | 14.3% → 0.0% |
+| Background overlaps the last 1 s of primary clip | 0 → 0 | 0.0% → 0.0% |
+
+Each mix had 14 primary reference words and three countable background words. The scorer counts
+in-order exact matches to background words absent from the primary reference, removes those matches
+before computing primary WER, and leaves shared words unattributed. The distinct-turn mix removed
+all three counted background words and reduced primary edits from two to zero. The overlap mix
+had no background matches with the setting off, so it does not measure overlapping-speaker removal.
+These are two synthetic arrangements of one sentence pair. The app filters whole speech chunks.
+
 ## H. Noisy room: voice detection, "who spoke when" and names in a crowd (Runner) — 0.6 dev, 2026-11-23/24
 **GitHub Actions macOS runner numbers. Measured on a GitHub Actions `macos-15` runner: `Apple M1 (Virtual)`, 3 cores, 7 GB RAM, macOS 15.8.2,
 Xcode 26.3 — a virtual Mac with no Neural Engine. Not a real Mac, and not a real noisy room:** the noise was
