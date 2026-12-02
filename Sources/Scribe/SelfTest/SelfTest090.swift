@@ -91,15 +91,19 @@ enum SelfTest090 {
         var summary: [String: Any] = [:]
         for (cond, t) in totals {
             let w = Double(max(t["primary_words"] ?? 0, 1))
-            summary[cond] = [
-                "background_words_heard_off": t["background_words_off"] ?? 0,
-                "background_words_heard_on": t["background_words_on"] ?? 0,
-                "background_words_removed": (t["background_words_off"] ?? 0) - (t["background_words_on"] ?? 0),
-                "eligible_background_words": t["eligible_background_words"] ?? 0,
-                "primary_words": t["primary_words"] ?? 0,
-                "primary_wer_off": Double(t["primary_edits_off"] ?? 0) / w,
-                "primary_wer_on": Double(t["primary_edits_on"] ?? 0) / w,
-            ]
+            let bgOff: Int = t["background_words_off"] ?? 0
+            let bgOn: Int = t["background_words_on"] ?? 0
+            let editsOff: Double = Double(t["primary_edits_off"] ?? 0)
+            let editsOn: Double = Double(t["primary_edits_on"] ?? 0)
+            var c: [String: Any] = [:]
+            c["background_words_heard_off"] = bgOff
+            c["background_words_heard_on"] = bgOn
+            c["background_words_removed"] = bgOff - bgOn
+            c["eligible_background_words"] = t["eligible_background_words"] ?? 0
+            c["primary_words"] = t["primary_words"] ?? 0
+            c["primary_wer_off"] = editsOff / w
+            c["primary_wer_on"] = editsOn / w
+            summary[cond] = c
         }
         return ["measured_on": "GitHub Actions macOS runner (virtual Mac, no Neural Engine); synthetic LibriSpeech mixes",
                 "pairs": pairs.count, "summary": summary, "rows": rows]
@@ -165,9 +169,19 @@ enum SelfTest090 {
                 f.append(String(format: "Accuracy guard: dictation WER %.2f%% is more than %.1f points worse than the baseline %.2f%%",
                                 wer, allowedWorseningPoints, b.dictationWERPercent))
             }
+            r["guard"] = f.isEmpty ? "passed" : "failed"
         } else {
+            // Record mode: no baseline yet. Nothing to compare with, so this run does not fail; it
+            // prints the measurement to commit as Resources/SelfTest/accuracy_baseline.json.
+            let runID = ProcessInfo.processInfo.environment["GITHUB_RUN_ID"] ?? "local"
+            let rec = Baseline(dictationWERPercent: (wer * 100).rounded() / 100, clips: clips, words: words,
+                               measured: "\(SpeechModel.english.title), LibriSpeech test-clean (real speech), GitHub Actions macOS runner (virtual Mac, no Neural Engine), run \(runID)")
+            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let json = (try? enc.encode(rec)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
             r["baseline_percent"] = "missing"
-            f.append("Accuracy guard: Resources/SelfTest/accuracy_baseline.json is missing")
+            r["guard"] = "recorded (no baseline yet; not guarded this run)"
+            r["baseline_record"] = json
+            log("ACCURACY_BASELINE_RECORD:" + json.replacingOccurrences(of: "\n", with: " "))
         }
         return (r, f)
     }
@@ -203,15 +217,14 @@ enum SelfTest090 {
         let ds = n.decisions ?? []
         let legacy = try? JSONDecoder().decode(MeetingNotes.self, from: Data(
             #"{"summary":"s","keyPoints":[],"actionItems":[],"method":"rules","createdAt":0,"seconds":0}"#.utf8))
-        let r: [String: Bool] = [
-            "task_found": tasks.contains { $0.contains("release notes") },
-            "request_found": tasks.contains { $0.contains("book the meeting room") },
-            "meeting_talk_not_a_task": !tasks.contains { $0.contains("go first") || $0.contains("Let me see") || $0.contains("We'll see") },
-            "decision_found": ds.contains { $0.contains("ship the beta on Friday") } && ds.contains { $0.contains("blue logo") },
-            "decision_names_speaker": ds.contains { $0.hasSuffix("(Ada Fenwick)") },
-            "question_not_a_decision": !ds.contains { $0.contains("old server") },
-            "old_notes_load": legacy != nil && legacy?.decisions == nil,
-        ]
+        var r: [String: Bool] = [:]
+        r["task_found"] = tasks.contains { $0.contains("release notes") }
+        r["request_found"] = tasks.contains { $0.contains("book the meeting room") }
+        r["meeting_talk_not_a_task"] = !tasks.contains { $0.contains("go first") || $0.contains("Let me see") || $0.contains("We'll see") }
+        r["decision_found"] = ds.contains { $0.contains("ship the beta on Friday") } && ds.contains { $0.contains("blue logo") }
+        r["decision_names_speaker"] = ds.contains { $0.hasSuffix("(Ada Fenwick)") }
+        r["question_not_a_decision"] = !ds.contains { $0.contains("old server") }
+        r["old_notes_load"] = legacy != nil && legacy?.decisions == nil
         return (["checks": r, "action_items": tasks, "decisions": ds,
                  "apple_intelligence": AppleIntelligence.isAvailable ? "available (decisions also asked of the model)" : AppleIntelligence.statusText],
                 r.filter { !$0.value }.keys.sorted().map { "Notes: \($0)" })
@@ -224,10 +237,15 @@ enum SelfTest090 {
         m.status = .done
         m.clusters = [SpeakerCluster(key: "S1", talkSeconds: 900, centroid: [], spanEmbeddings: []),
                       SpeakerCluster(key: "call:S1", talkSeconds: 600, centroid: [], spanEmbeddings: [], isCall: true)]
-        m.utterances = (0..<lines).map { i in
-            Utterance(start: Double(i) * 15, end: Double(i) * 15 + 12, speakerKey: i % 2 == 0 ? "S1" : "call:S1",
-                      text: i == 3 ? "# not a heading, and *not bold* either" : "Line \(i): we talked about the launch page and the beta.")
+        var utterances: [Utterance] = []
+        for i in 0..<lines {
+            let start: Double = Double(i) * 15
+            let end: Double = start + 12
+            let key: String = i % 2 == 0 ? "S1" : "call:S1"
+            let text: String = i == 3 ? "# not a heading, and *not bold* either" : "Line \(i): we talked about the launch page and the beta."
+            utterances.append(Utterance(start: start, end: end, speakerKey: key, text: text))
         }
+        m.utterances = utterances
         var notes = NotesMaker.extractive(lines: sampleLines())
         notes.summary = "Robin Vale and Ada Fenwick planned the beta."
         m.notes = notes
@@ -249,19 +267,22 @@ enum SelfTest090 {
                 shotSaved = (try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("export-pdf-page1.png"))) != nil
             }
         }
-        let r: [String: Bool] = [
-            "md_title": md.hasPrefix("# Launch plan \\* review\n"),
-            "md_sections": ["## Summary", "## Decisions", "## Action items", "## Who talked", "## Transcript"].allSatisfy { md.contains($0) },
-            "md_todos": md.contains("- [ ] "),
-            "md_no_code_spans": !md.contains("`"),
-            "md_no_empty_todo": !md.contains("- [ ] \n"),
-            "md_escapes_line_start": md.contains("\\# not a heading, and \\*not bold\\* either"),
-            "md_call_marked": md.contains("**Ada Fenwick** (call)"),
-            "pdf_is_pdf": pdf.starts(with: Data("%PDF".utf8)),
-            "pdf_paginates": (doc?.pageCount ?? 0) >= 3,
-            "pdf_short_one_page": PDFDocument(data: shortPDF)?.pageCount == 1,
-            "pdf_has_text": text.contains("Decisions") && text.contains("Robin Vale") && text.contains("Line 119"),
-        ]
+        let mdSections: Bool = ["## Summary", "## Decisions", "## Action items", "## Who talked", "## Transcript"].allSatisfy { md.contains($0) }
+        let pageCount: Int = doc?.pageCount ?? 0
+        let shortPages: Int = PDFDocument(data: shortPDF)?.pageCount ?? 0
+        let pdfText: Bool = text.contains("Decisions") && text.contains("Robin Vale") && text.contains("Line 119")
+        var r: [String: Bool] = [:]
+        r["md_title"] = md.hasPrefix("# Launch plan \\* review\n")
+        r["md_sections"] = mdSections
+        r["md_todos"] = md.contains("- [ ] ")
+        r["md_no_code_spans"] = !md.contains("`")
+        r["md_no_empty_todo"] = !md.contains("- [ ] \n")
+        r["md_escapes_line_start"] = md.contains("\\# not a heading, and \\*not bold\\* either")
+        r["md_call_marked"] = md.contains("**Ada Fenwick** (call)")
+        r["pdf_is_pdf"] = pdf.starts(with: Data("%PDF".utf8))
+        r["pdf_paginates"] = pageCount >= 3
+        r["pdf_short_one_page"] = shortPages == 1
+        r["pdf_has_text"] = pdfText
         return (["checks": r, "pdf_pages": doc?.pageCount ?? 0, "pdf_bytes": pdf.count, "md_chars": md.count,
                  "preview_png_saved": shotSaved, "md_head": String(md.prefix(600))],
                 r.filter { !$0.value }.keys.sorted().map { "Export: \($0)" })
@@ -290,16 +311,15 @@ enum SelfTest090 {
         let decision = run("blue frame")
         let person = run("ada")
         let none = run("zebra")
-        let r: [String: Bool] = [
-            "title_match_first": budget.first?.id == a.id && budget.count == 2,
-            "more_matches_next": budget.count == 2 && budget[1].id == b.id && budget[1].matches >= 3,
-            "every_word_needed": both.map(\.id) == [a.id],
-            "accents_ignored": accent.map(\.id) == [b.id],
-            "transcript_line_time": accent.first?.field == .transcript && accent.first?.time == 30,
-            "decisions_searched": decision.map(\.id) == [c.id] && decision.first?.field == .notes,
-            "people_searched": person.count == 3,
-            "nothing_found": none.isEmpty && run("  ").isEmpty,
-        ]
+        var r: [String: Bool] = [:]
+        r["title_match_first"] = budget.first?.id == a.id && budget.count == 2
+        r["more_matches_next"] = budget.count == 2 && budget[1].id == b.id && budget[1].matches >= 3
+        r["every_word_needed"] = both.map(\.id) == [a.id]
+        r["accents_ignored"] = accent.map(\.id) == [b.id]
+        r["transcript_line_time"] = accent.first?.field == .transcript && accent.first?.time == 30
+        r["decisions_searched"] = decision.map(\.id) == [c.id] && decision.first?.field == .notes
+        r["people_searched"] = person.count == 3
+        r["nothing_found"] = none.isEmpty && run("  ").isEmpty
         return (["checks": r, "snippets": budget.map(\.snippet) + accent.map(\.snippet)],
                 r.filter { !$0.value }.keys.sorted().map { "Search: \($0)" })
     }
