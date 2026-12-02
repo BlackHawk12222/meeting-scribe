@@ -7,6 +7,54 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## O. Scribe 0.9 preview: Only my voice (bigger test), accuracy guard baseline — 2026-12-01
+
+Where: GitHub Actions `macos-26` runner, **Apple M1 (Virtual)**, 3 cores, 7 GB RAM, no Neural
+Engine, macOS 26.7.2, Xcode 26.6. Not a real Mac. Speech model: Parakeet v2 (the default).
+[Targeted run 46812620149](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46812620149)
+(commit `1c09e6e`, no baseline yet: the guard recorded it) and
+[targeted run 46814833934](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46814833934)
+(commit `7713c0b`, baseline committed: guard **passed**, ALL PASS). Both runs gave identical numbers
+for everything below except the timing lines.
+
+**Accuracy guard** (`SelfTest090.accuracyGuard`). Dictation on the 40 bundled LibriSpeech test-clean
+clips (real read speech, 753 words): **13 edits = 1.73% WER**, the same in both runs (change 0.00
+points). Committed as `Resources/SelfTest/accuracy_baseline.json`. A targeted run now fails when WER
+is more than 0.5 points above it, or when the clip set changes. With no baseline file the guard
+records the measurement (prints `ACCURACY_BASELINE_RECORD:`) instead of failing.
+
+**Only my voice, bigger test** (`SelfTest090.onlyMyVoiceBig`). 6 LibriSpeech speaker pairs; the
+primary speaker enrolled from one of their own clips; the other voice mixed in software
+(synthetic). 151 primary words, 156 background words per condition, totals over the 6 pairs.
+
+| Condition (other voice vs primary) | Background words heard, off → on | Primary WER, off → on |
+|---|---:|---:|
+| Separate turn, −8 dB | 148 → 32 (116 removed) | 28.5% → **5.3%** |
+| True overlap, −8 dB | 37 → 33 | 27.8% → 24.5% |
+| True overlap, −4 dB | 39 → 38 | 39.7% → **48.3% (worse)** |
+| True overlap, 0 dB | 96 → 47 | 59.6% → **72.8% (worse)** |
+
+Reading: Only my voice works when the other person talks in their own turn (most background words
+gone, primary WER down 23 points). When both talk at once it does not help: at −8 dB it is about
+even, at −4 dB and 0 dB it costs primary words, and at 0 dB it dropped the whole primary clip in 3 of
+6 pairs. It filters whole stretches by voice; it does not separate overlapping voices. Synthetic
+mixes only; no real second talker in a real room was measured.
+
+**Timing lines in scribe.log** (runner, not a real Mac). The self-test process logged
+`TIMING launch→ready` 12,634 ms (run 46812620149) and 18,785 ms (run 46814833934): process start →
+dictation models loaded, inside a self-test that loads models while other checks run, so it is not a
+user launch time. Dictation startup check in the same runs: launch → dictation ready 2,153 / 2,136 ms,
+first press release → text 913 / 837 ms, warm release → text (5 s clip) 297–361 ms.
+
+**Other 0.9 checks** (pass/fail, runner): notes decisions + action items (rules; Apple Intelligence
+not available on the runner), search (ranking, accents, every word, people, decisions), Markdown /
+PDF export (120-line sample = 5 PDF pages, 39,247 bytes), contrast of the new colour pairs (lowest:
+white on coral tile 3.04, large text only, needs 3), call voices with no name now read
+"Call speaker N" (was the raw key "Speaker call:N").
+
+Not measured: a real Mac (Neural Engine), a real microphone, a real second talker or call, real
+launch times, Apple Intelligence notes.
+
 ## N. Scribe 0.8.1 fixes: words first on Auto, call voices — 2026-12-01
 
 **Words first on Auto** (`Audio/NoiseMeter.swift` RoomNoise, `Engine/WordsFirst.swift`).
