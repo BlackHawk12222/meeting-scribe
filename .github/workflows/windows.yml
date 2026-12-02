@@ -205,122 +205,6 @@ jobs:
           Copy-Item (Join-Path $shots "*") ci-out\shots\
           Get-ChildItem ci-out\shots | Format-Table Name, Length
 
-      - name: Python 3.12 per user for the terminal-install test (python.org installer, as the runner user)
-        # The pasted block installs Python itself, but under the CI's limited test token the python.org
-        # installer stopped at once with 0x80070005 (access denied) in two runs (46934919600 via winget,
-        # 46935233079 directly), before writing a log. So here the same installer, same per-user
-        # arguments, runs as the runner user; the block then finds this Python and runs everything else
-        # as the limited user. Whether the installer works for a real standard-user account is untested.
-        run: |
-          $inst = Join-Path $env:RUNNER_TEMP "python-3.12.10-amd64.exe"
-          Invoke-WebRequest "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile $inst
-          $sig = Get-AuthenticodeSignature $inst
-          "installer signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Tee-Object -FilePath ci-out\python-installer-signature.txt
-          $p = Start-Process $inst -Wait -PassThru -ArgumentList "/quiet", "InstallAllUsers=0", "Include_launcher=0", "InstallLauncherAllUsers=0", "PrependPath=0", "Include_test=0", "Shortcuts=0", "/log", "`"$env:RUNNER_TEMP\python-install.log`""
-          "python installer exit code (runner user): $($p.ExitCode)" | Tee-Object -Append -FilePath ci-out\python-installer-signature.txt
-          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
-          if (-not (Test-Path $py)) { throw "per-user Python did not install" }
-          & $py --version
-
-      - name: Terminal install (pasted block, limited user, from this commit)
-        id: paste_install
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
-          $env:SCRIBE_NO_LAUNCH = "1"
-          $log = Join-Path $env:USERPROFILE "scribe-paste-install.log"
-          $enc = python tests\paste_block.py install\terminal-install.txt INSTALL --log $log
-          # A pasted block runs in a fresh Windows PowerShell; don't hand it pwsh 7's module path (CI only).
-          $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
-          python tests\run_limited.py --timeout 1500 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc
-          $code = $LASTEXITCODE
-          $env:PSModulePath = $savedPath
-          if (Test-Path $log) { Copy-Item $log ci-out\paste-install.log; Get-Content $log -Tail 60 }
-          $pl = Join-Path $env:TEMP "scribe-python-install.log"
-          if (Test-Path $pl) { Copy-Item $pl ci-out\python-install.log; Select-String -Path $pl -Pattern "error|failed|0x8" | Select-Object -Last 15 | Out-Host }
-          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
-          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
-          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
-          $res = [ordered]@{ exit = $code; python_per_user = (Test-Path $py); venv = (Test-Path "$venv\Scripts\pythonw.exe"); shortcut = (Test-Path $lnk) }
-          if ($res.shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $res.shortcut_target = $sc.TargetPath; $res.shortcut_args = $sc.Arguments }
-          if (Test-Path $py) { $ps = Get-AuthenticodeSignature $py; $res.python_signature = "$($ps.Status) $($ps.SignerCertificate.Subject)" }
-          $res | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-install.json
-          if ($code -ne 0 -or -not $res.venv -or -not $res.shortcut -or $res.shortcut_args -ne "-m scribe_win") { throw "pasted install failed ($code)" }
-
-      - name: Authenticode report of the terminal install (every .exe/.dll/.pyd)
-        id: sig_report
-        if: steps.paste_install.outcome == 'success'
-        continue-on-error: true
-        run: |
-          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
-          $base = (Get-Content (Join-Path $venv "pyvenv.cfg") | Where-Object { $_ -match '^home\s*=' }) -replace '^home\s*=\s*', ''
-          $files = Get-ChildItem $venv, $base -Recurse -File -Include *.dll, *.pyd, *.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$venv\Lib\site-packages\pip\*" -or $_.Extension -ne ".exe" }
-          $rows = foreach ($f in $files) {
-            $sig = Get-AuthenticodeSignature $f.FullName
-            [pscustomobject]@{ path = $f.FullName; status = "$($sig.Status)"; type = "$($sig.SignatureType)"; signer = $(if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }); bytes = $f.Length }
-          }
-          $rows | ConvertTo-Json -Depth 3 | Set-Content ci-out\sig.json -Encoding utf8
-          $note = "Measured on the GitHub windows-latest runner, run ${{ github.run_id }}, commit ${{ github.sha }}. VENV = %LOCALAPPDATA%\Scribe\venv made by the pasted install block; PYTHON = the per-user python.org Python it used."
-          python tests\sig_report.py ci-out\sig.json ci-out\windows-sac-dll-report.md --root "VENV=$venv" --root "PYTHON=$base" --note $note
-
-      - name: Smoke run from the terminal install (pythonw -m scribe_win, limited user)
-        id: paste_smoke
-        if: steps.paste_install.outcome == 'success'
-        continue-on-error: true
-        run: |
-          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
-          $out = Join-Path $env:USERPROFILE "scribe-paste-smoke.json"
-          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
-          $models = (Resolve-Path models).Path
-          python tests\run_limited.py --timeout 240 -- "$venv\Scripts\pythonw.exe" -m scribe_win --smoke --fake-mic $wav --model-dir $models --seconds 200 --out $out
-          $code = $LASTEXITCODE
-          if (Test-Path $out) { Get-Content $out; Copy-Item $out ci-out\paste-smoke.json } else { Write-Host "no smoke output" }
-          $log = Join-Path $env:LOCALAPPDATA "Scribe\scribe.log"
-          if (Test-Path $log) { Copy-Item $log ci-out\paste-scribe.log; Get-Content $log -Tail 30 }
-          if ($code -ne 0) { throw "smoke run from the terminal install failed ($code)" }
-
-      - name: Terminal update + uninstall (pasted blocks, limited user), then install again in Constrained Language Mode
-        id: paste_more
-        if: steps.paste_install.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
-          $env:SCRIBE_NO_LAUNCH = "1"
-          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
-          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
-          function Paste($name, $tag, [switch]$clm) {
-            $log = Join-Path $env:USERPROFILE "scribe-paste-$tag.log"
-            $a = @("tests\paste_block.py", "install\terminal-install.txt", $name, "--log", $log)
-            if ($clm) { $a += "--clm" }
-            $enc = python @a
-            $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
-            python tests\run_limited.py --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc | Out-Host
-            $c = $LASTEXITCODE
-            $env:PSModulePath = $savedPath
-            if (Test-Path $log) { Copy-Item $log "ci-out\paste-$tag.log"; Write-Host "--- $tag"; Get-Content $log -Tail 25 | Out-Host }
-            return $c
-          }
-          $r = [ordered]@{}
-          $r.update_exit = Paste "UPDATE" "update" -clm
-          python tests\run_limited.py --timeout 120 -- "$venv\Scripts\pythonw.exe" -m scribe_win --version --out (Join-Path $env:USERPROFILE "v.txt") | Out-Host
-          $r.version_after_update = (Get-Content (Join-Path $env:USERPROFILE "v.txt") -ErrorAction SilentlyContinue)
-          $r.uninstall_exit = Paste "UNINSTALL" "uninstall"
-          $r.venv_left = Test-Path $venv; $r.shortcut_left = Test-Path $lnk
-          $r.clm_install_exit = Paste "INSTALL" "install-clm" -clm
-          $r.clm_shortcut = Test-Path $lnk
-          if ($r.clm_shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $r.clm_shortcut_target = $sc.TargetPath; $r.clm_shortcut_args = $sc.Arguments }
-          $r.clm_uninstall_exit = Paste "UNINSTALL" "uninstall-2"
-          $r | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-update-uninstall.json
-          if ($r.update_exit -ne 0 -or -not $r.version_after_update -or $r.uninstall_exit -ne 0 -or $r.venv_left -or $r.shortcut_left -or
-              $r.clm_install_exit -ne 0 -or -not $r.clm_shortcut -or $r.clm_shortcut_args -ne "-m scribe_win") { throw "terminal update/uninstall/CLM install check failed" }
-          # leave no Scribe data behind for the MSIX test
-          Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
-
-      - name: Clean up the terminal install's data before the MSIX test
-        run: Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
-
       - name: Build the MSIX (unsigned, for the Microsoft Store)
         env:
           MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
@@ -340,6 +224,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $b = Get-Content ci-out\msix-build.json | ConvertFrom-Json
+          Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue  # start like a fresh user
           $test = Join-Path $env:RUNNER_TEMP "Scribe-Windows-runner-test-signed.msix"
           Copy-Item Scribe-Windows.msix $test
           # Throwaway signing cert, made and trusted on this runner only; never saved or uploaded.
@@ -409,6 +294,124 @@ jobs:
           if (Test-Path $report) { python tests\wack_summary.py $report ci-out\wack-summary.md } else { "WACK wrote no report (exit $LASTEXITCODE)" | Tee-Object -FilePath ci-out\wack-summary.md }
           Get-AppxPackage -Name (Get-Content ci-out\msix-build.json | ConvertFrom-Json).identity_name | Remove-AppxPackage -ErrorAction SilentlyContinue
 
+      - name: Python 3.12 per user for the terminal-install test (python.org installer, as the runner user)
+        id: peruser_python
+        continue-on-error: true
+        # The pasted block installs Python itself, but under the CI's limited test token the python.org
+        # installer stopped at once with 0x80070005 (access denied) in two runs (46934919600 via winget,
+        # 46935233079 directly), before writing a log. So here the same installer, same per-user
+        # arguments, runs as the runner user; the block then finds this Python and runs everything else
+        # as the limited user. Whether the installer works for a real standard-user account is untested.
+        run: |
+          $inst = Join-Path $env:RUNNER_TEMP "python-3.12.10-amd64.exe"
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile $inst
+          $sig = Get-AuthenticodeSignature $inst
+          "installer signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Tee-Object -FilePath ci-out\python-installer-signature.txt
+          $p = Start-Process $inst -Wait -PassThru -ArgumentList "/quiet", "InstallAllUsers=0", "Include_launcher=0", "InstallLauncherAllUsers=0", "PrependPath=0", "Include_test=0", "Shortcuts=0", "/log", "`"$env:RUNNER_TEMP\python-install.log`""
+          "python installer exit code (runner user): $($p.ExitCode)" | Tee-Object -Append -FilePath ci-out\python-installer-signature.txt
+          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+          if (-not (Test-Path $py)) { throw "per-user Python did not install" }
+          & $py --version
+          # Installing the same Python version per user can take over the toolcache copy (run 46935551135:
+          # "python" stopped resolving afterwards), so every later step calls this Python by full path.
+          "CIPY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Terminal install (pasted block, limited user, from this commit)
+        id: paste_install
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
+          $env:SCRIBE_NO_LAUNCH = "1"
+          $log = Join-Path $env:USERPROFILE "scribe-paste-install.log"
+          $enc = & $env:CIPY tests\paste_block.py install\terminal-install.txt INSTALL --log $log
+          # A pasted block runs in a fresh Windows PowerShell; don't hand it pwsh 7's module path (CI only).
+          $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
+          & $env:CIPY tests\run_limited.py --timeout 1500 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc
+          $code = $LASTEXITCODE
+          $env:PSModulePath = $savedPath
+          if (Test-Path $log) { Copy-Item $log ci-out\paste-install.log; Get-Content $log -Tail 60 }
+          $pl = Join-Path $env:TEMP "scribe-python-install.log"
+          if (Test-Path $pl) { Copy-Item $pl ci-out\python-install.log; Select-String -Path $pl -Pattern "error|failed|0x8" | Select-Object -Last 15 | Out-Host }
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+          $py = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+          $res = [ordered]@{ exit = $code; python_per_user = (Test-Path $py); venv = (Test-Path "$venv\Scripts\pythonw.exe"); shortcut = (Test-Path $lnk) }
+          if ($res.shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $res.shortcut_target = $sc.TargetPath; $res.shortcut_args = $sc.Arguments }
+          if (Test-Path $py) { $ps = Get-AuthenticodeSignature $py; $res.python_signature = "$($ps.Status) $($ps.SignerCertificate.Subject)" }
+          $res | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-install.json
+          if ($code -ne 0 -or -not $res.venv -or -not $res.shortcut -or $res.shortcut_args -ne "-m scribe_win") { throw "pasted install failed ($code)" }
+
+      - name: Authenticode report of the terminal install (every .exe/.dll/.pyd)
+        id: sig_report
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $base = (Get-Content (Join-Path $venv "pyvenv.cfg") | Where-Object { $_ -match '^home\s*=' }) -replace '^home\s*=\s*', ''
+          $files = Get-ChildItem $venv, $base -Recurse -File -Include *.dll, *.pyd, *.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$venv\Lib\site-packages\pip\*" -or $_.Extension -ne ".exe" }
+          $rows = foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            [pscustomobject]@{ path = $f.FullName; status = "$($sig.Status)"; type = "$($sig.SignatureType)"; signer = $(if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "" }); bytes = $f.Length }
+          }
+          $rows | ConvertTo-Json -Depth 3 | Set-Content ci-out\sig.json -Encoding utf8
+          $note = "Measured on the GitHub windows-latest runner, run ${{ github.run_id }}, commit ${{ github.sha }}. VENV = %LOCALAPPDATA%\Scribe\venv made by the pasted install block; PYTHON = the per-user python.org Python it used."
+          & $env:CIPY tests\sig_report.py ci-out\sig.json ci-out\windows-sac-dll-report.md --root "VENV=$venv" --root "PYTHON=$base" --note $note
+
+      - name: Smoke run from the terminal install (pythonw -m scribe_win, limited user)
+        id: paste_smoke
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $out = Join-Path $env:USERPROFILE "scribe-paste-smoke.json"
+          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          $models = (Resolve-Path models).Path
+          & $env:CIPY tests\run_limited.py --timeout 240 -- "$venv\Scripts\pythonw.exe" -m scribe_win --smoke --fake-mic $wav --model-dir $models --seconds 200 --out $out
+          $code = $LASTEXITCODE
+          if (Test-Path $out) { Get-Content $out; Copy-Item $out ci-out\paste-smoke.json } else { Write-Host "no smoke output" }
+          $log = Join-Path $env:LOCALAPPDATA "Scribe\scribe.log"
+          if (Test-Path $log) { Copy-Item $log ci-out\paste-scribe.log; Get-Content $log -Tail 30 }
+          if ($code -ne 0) { throw "smoke run from the terminal install failed ($code)" }
+
+      - name: Terminal update + uninstall (pasted blocks, limited user), then install again in Constrained Language Mode
+        id: paste_more
+        if: steps.paste_install.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
+          $env:SCRIBE_NO_LAUNCH = "1"
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+          function Paste($name, $tag, [switch]$clm) {
+            $log = Join-Path $env:USERPROFILE "scribe-paste-$tag.log"
+            $a = @("tests\paste_block.py", "install\terminal-install.txt", $name, "--log", $log)
+            if ($clm) { $a += "--clm" }
+            $enc = & $env:CIPY @a
+            $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
+            & $env:CIPY tests\run_limited.py --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc | Out-Host
+            $c = $LASTEXITCODE
+            $env:PSModulePath = $savedPath
+            if (Test-Path $log) { Copy-Item $log "ci-out\paste-$tag.log"; Write-Host "--- $tag"; Get-Content $log -Tail 25 | Out-Host }
+            return $c
+          }
+          $r = [ordered]@{}
+          $r.update_exit = Paste "UPDATE" "update" -clm
+          & $env:CIPY tests\run_limited.py --timeout 120 -- "$venv\Scripts\pythonw.exe" -m scribe_win --version --out (Join-Path $env:USERPROFILE "v.txt") | Out-Host
+          $r.version_after_update = (Get-Content (Join-Path $env:USERPROFILE "v.txt") -ErrorAction SilentlyContinue)
+          $r.uninstall_exit = Paste "UNINSTALL" "uninstall"
+          $r.venv_left = Test-Path $venv; $r.shortcut_left = Test-Path $lnk
+          $r.clm_install_exit = Paste "INSTALL" "install-clm" -clm
+          $r.clm_shortcut = Test-Path $lnk
+          if ($r.clm_shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $r.clm_shortcut_target = $sc.TargetPath; $r.clm_shortcut_args = $sc.Arguments }
+          $r.clm_uninstall_exit = Paste "UNINSTALL" "uninstall-2"
+          $r | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-update-uninstall.json
+          if ($r.update_exit -ne 0 -or -not $r.version_after_update -or $r.uninstall_exit -ne 0 -or $r.venv_left -or $r.shortcut_left -or
+              $r.clm_install_exit -ne 0 -or -not $r.clm_shortcut -or $r.clm_shortcut_args -ne "-m scribe_win") { throw "terminal update/uninstall/CLM install check failed" }
+          # leave no Scribe data behind for the MSIX test
+          Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
+
       - name: Sizes
         run: |
           Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Format-List Name, Length
@@ -419,7 +422,7 @@ jobs:
       - name: Results of the steps allowed to fail
         if: always()
         run: |
-          $o = [ordered]@{ screenshots = "${{ steps.shots.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
+          $o = [ordered]@{ screenshots = "${{ steps.shots.outcome }}"; per_user_python = "${{ steps.peruser_python.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
                            authenticode_report = "${{ steps.sig_report.outcome }}"; terminal_smoke = "${{ steps.paste_smoke.outcome }}";
                            terminal_update_uninstall_clm = "${{ steps.paste_more.outcome }}" }
           New-Item -ItemType Directory -Force ci-out | Out-Null
