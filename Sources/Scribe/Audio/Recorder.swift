@@ -156,7 +156,7 @@ final class Recorder: ObservableObject {
         var explicit = false
         if !voiceProcessing, !forceSystemMic, let dev, dev.id != defID {
             do { try input.auAudioUnit.setDeviceID(dev.id); explicit = true } catch {
-                AppLog.log("meeting: setDeviceID(\(dev.name)) failed (\((error as NSError).domain) \((error as NSError).code)); using the system default")
+                AppLog.log("meeting: setDeviceID(\(MicDevices.safeName(dev.name))) failed (\((error as NSError).domain) \((error as NSError).code)); using the system default")
             }
         }
         if voiceProcessing {

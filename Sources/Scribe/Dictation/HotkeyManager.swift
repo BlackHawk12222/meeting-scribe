@@ -26,6 +26,11 @@ final class HotkeyManager {
     var onHoldInterrupted: () -> Void = {}
     var onToggle: () -> Void = {}
     var onEscape: () -> Void = {}
+    /// 0.8.2: how long the hold key's event waited before we saw it (seconds; 0 for the toggle
+    /// shortcut). A busy main thread shows up here, in the TIMING lines of scribe.log.
+    private(set) var lastPressDelay: TimeInterval = 0
+    /// Read once per press (then 0, so a menu-bar click isn't backdated by an old key press).
+    func takePressDelay() -> TimeInterval { defer { lastPressDelay = 0 }; return lastPressDelay }
 
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -86,7 +91,9 @@ final class HotkeyManager {
         var isFlagsChanged: Bool
         var keyCode: UInt16
         var flags: NSEvent.ModifierFlags
+        var timestamp: TimeInterval
         init(_ e: NSEvent) {
+            timestamp = e.timestamp
             isFlagsChanged = e.type == .flagsChanged
             keyCode = e.keyCode
             flags = e.modifierFlags
@@ -125,6 +132,8 @@ final class HotkeyManager {
 
         if isDown, holdStartedAt == nil {
             holdStartedAt = Date()
+            let delay = ProcessInfo.processInfo.systemUptime - e.timestamp
+            lastPressDelay = (e.timestamp > 0 && delay >= 0 && delay < 10) ? delay : 0
             onHoldStart()
         } else if !isDown, let started = holdStartedAt {
             holdStartedAt = nil
@@ -145,7 +154,7 @@ final class HotkeyManager {
             InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
                 guard let userData else { return noErr }
                 let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-                MainActor.assumeIsolated { manager.onToggle() }
+                MainActor.assumeIsolated { manager.lastPressDelay = 0; manager.onToggle() }
                 return noErr
             }, 1, &spec, me, &handlerRef)
         }

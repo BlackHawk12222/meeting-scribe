@@ -112,10 +112,39 @@ enum MicDevices {
         return list.reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
+    /// 0.8.2: the device name for scribe.log without a person's name in it: "Archer’s AirPods Pro"
+    /// → "AirPods Pro" (macOS names Bluetooth devices after their owner).
+    static func safeName(_ name: String) -> String {
+        for mark in ["’s ", "'s ", "‘s "] {
+            if let r = name.range(of: mark) {
+                let rest = name[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { return rest }
+            }
+        }
+        return name
+    }
+
+    /// 0.8.2: calls `onChange` on `queue` when the default input device or the device list changes
+    /// (AirPods connected, USB mic unplugged…). Returns the function that stops watching.
+    static func watchRoutes(_ queue: DispatchQueue, _ onChange: @escaping () -> Void) -> (() -> Void) {
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        let selectors = [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices]
+        let block: AudioObjectPropertyListenerBlock = { _, _ in onChange() }
+        var added: [AudioObjectPropertyAddress] = []
+        for sel in selectors {
+            var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal,
+                                               mElement: kAudioObjectPropertyElementMain)
+            if AudioObjectAddPropertyListenerBlock(sys, &a, queue, block) == noErr { added.append(a) }
+        }
+        return {
+            for var a in added { AudioObjectRemovePropertyListenerBlock(sys, &a, queue, block) }
+        }
+    }
+
     /// One log line describing a device: name, transport, hardware rate, input channels.
     static func describe(_ d: MicDevice) -> String {
         let rate = nominalSampleRate(d.id).map { "\(Int($0)) Hz" } ?? "? Hz"
-        return "\(d.name) [\(transportName(d.transport)), hw \(rate), \(inputChannels(d.id)) ch, default=\(defaultInputID() == d.id)]"
+        return "\(safeName(d.name)) [\(transportName(d.transport)), hw \(rate), \(inputChannels(d.id)) ch, default=\(defaultInputID() == d.id)]"
     }
 
     private static func hasInput(_ id: AudioDeviceID) -> Bool {
