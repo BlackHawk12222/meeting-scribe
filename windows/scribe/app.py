@@ -689,10 +689,14 @@ def privcheck(out: str | None) -> int:
     if packaged.is_packaged():
         res["data_dir"] = str(app_dir())
         res["data_dir_outside_view"] = str(packaged.visible_dir(app_dir()))
-        before = packaged.startup_state()
+        t0 = time.time()
+        before = packaged.startup_state(refresh=True)
+        t1 = time.time()
         on_st = packaged.startup_set(True)
+        t2 = time.time()
         off_st = packaged.startup_set(False)
-        res["startup_task"] = {"before": before, "after_enable": on_st, "after_disable": off_st}
+        res["startup_task"] = {"before": before, "after_enable": on_st, "after_disable": off_st,
+                               "seconds": [round(t1 - t0, 2), round(t2 - t1, 2), round(time.time() - t2, 2)]}
         # reported, not part of pass: Windows may want the user's OK to enable it
         res["updater"] = "off (Microsoft Store updates the package)"
     else:

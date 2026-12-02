@@ -30,6 +30,13 @@ $layout = Join-Path $PWD "build\msix-layout"
 if (Test-Path $layout) { Remove-Item $layout -Recurse -Force }
 New-Item -ItemType Directory -Force $layout | Out-Null
 Copy-Item dist\Scribe\* $layout -Recurse
+# The App Certification Kit flags archive files in a package: ship the word list unpacked.
+$gz = Join-Path $layout "_internal\scribe\data\words.txt.gz"
+if (Test-Path $gz) {
+  python -c "import gzip,shutil,sys; shutil.copyfileobj(gzip.open(sys.argv[1],'rb'), open(sys.argv[2],'wb'))" $gz ($gz -replace '\.gz$', '')
+  if ($LASTEXITCODE -ne 0) { throw "could not unpack the word list" }
+  Remove-Item $gz
+}
 python packaging\make_msix_assets.py (Join-Path $layout "Assets")
 if ($LASTEXITCODE -ne 0) { throw "logo generation failed" }
 Move-Item -Force (Join-Path $layout "StoreListing-300x300.png") (Join-Path $PWD "StoreListing-300x300.png")

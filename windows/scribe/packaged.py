@@ -105,32 +105,57 @@ def visible_dir(p: Path) -> Path:
 STATE_NAMES = {0: "disabled", 1: "disabled_by_user", 2: "enabled", 3: "disabled_by_policy", 4: "enabled_by_policy"}
 
 
+STARTUP_TIMEOUT = 15.0
+
+
+def _in_thread(fn, timeout: float = STARTUP_TIMEOUT) -> str:
+    """Run a StartupTask call on a fresh (MTA) thread and wait at most `timeout` seconds.
+    A blocking .get() on the caller's thread hung for 3 minutes in CI (run 46938998706)."""
+    import threading
+
+    box: dict = {}
+
+    def run():
+        try:
+            box["r"] = fn()
+        except Exception as e:  # noqa: BLE001
+            log.exception("startup task call failed")
+            box["r"] = f"unavailable:{e.__class__.__name__}"
+
+    th = threading.Thread(target=run, name="worker-startuptask", daemon=True)
+    th.start()
+    th.join(timeout)
+    if th.is_alive():
+        log.warning("startup task call timed out after %.0fs", timeout)
+        return "unavailable:timeout"
+    return box.get("r", "unknown")
+
+
 def _task():
     from winrt.windows.applicationmodel import StartupTask  # type: ignore[import-not-found]
 
     return StartupTask.get_async(STARTUP_TASK_ID).get()
 
 
-def startup_state() -> str:
-    """enabled / disabled / disabled_by_user / ... or unavailable:<why>."""
-    try:
-        return STATE_NAMES.get(int(_task().state), "unknown")
-    except Exception as e:  # noqa: BLE001
-        return f"unavailable:{e.__class__.__name__}"
+def startup_state(refresh: bool = False) -> str:
+    """enabled / disabled / disabled_by_user / ... or unavailable:<why> (cached; the Settings page asks often)."""
+    if refresh or "startup" not in _cache:
+        _cache["startup"] = _in_thread(lambda: STATE_NAMES.get(int(_task().state), "unknown"))
+    return _cache["startup"]
 
 
 def startup_set(on: bool) -> str:
     """Turn the StartupTask on or off; returns the state afterwards (see startup_state)."""
-    try:
+
+    def work():
         t = _task()
         if on:
-            st = t.request_enable_async().get()
-            return STATE_NAMES.get(int(st), "unknown")
+            return STATE_NAMES.get(int(t.request_enable_async().get()), "unknown")
         t.disable()
         return STATE_NAMES.get(int(t.state), "unknown")
-    except Exception as e:  # noqa: BLE001
-        log.exception("startup task change failed")
-        return f"unavailable:{e.__class__.__name__}"
+
+    _cache["startup"] = st = _in_thread(work)
+    return st
 
 
 def launched_at_login() -> bool:

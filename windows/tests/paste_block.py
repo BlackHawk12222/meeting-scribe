@@ -30,7 +30,8 @@ def main() -> int:
     body = block(Path(a.file).read_text(encoding="utf-8"), a.name)
     log = a.log.replace("'", "''")
     pre = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n" if a.clm else ""
-    cmd = (pre + "$ErrorActionPreference = 'Stop'\n"
+    # No $ErrorActionPreference here: a fresh PowerShell window has the default (Continue).
+    cmd = (pre +
            "\"language mode: $($ExecutionContext.SessionState.LanguageMode)\" | Out-File -FilePath '" + log + "' -Encoding utf8\n"
            "try {\n" + body + " *>&1 | Out-File -FilePath '" + log + "' -Append -Encoding utf8\n"
            "exit 0\n} catch {\n\"FAILED: $_\" | Out-File -FilePath '" + log + "' -Append -Encoding utf8\nexit 1\n}\n")

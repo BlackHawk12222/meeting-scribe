@@ -249,9 +249,12 @@ def english_words() -> set[str]:
     global _english
     with _words_lock:
         if _english is None:
-            p = WORDLIST_PATH or Path(__file__).resolve().parent / "data" / "words.txt.gz"
+            data = Path(__file__).resolve().parent / "data"
+            # the MSIX ships words.txt unpacked (the App Certification Kit flags archive files)
+            p = WORDLIST_PATH or (data / "words.txt" if (data / "words.txt").exists() else data / "words.txt.gz")
             try:
-                with gzip.open(p, "rt", encoding="utf-8") as f:
+                opener = gzip.open if p.suffix == ".gz" else open
+                with opener(p, "rt", encoding="utf-8") as f:
                     _english = {w.strip().lower() for w in f if w.strip()}
             except Exception:  # noqa: BLE001
                 _english = set()
