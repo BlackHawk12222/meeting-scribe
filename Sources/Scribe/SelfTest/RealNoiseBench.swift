@@ -34,7 +34,7 @@ enum RealNoiseBench {
         return Clip(samples: samples, duration: duration, reference: reference)
     }
 
-    static func run(directory: URL) async throws -> [[String: Any]] {
+    static func run(directory: URL, wordsFirst: Bool = false) async throws -> [[String: Any]] {
         var rows: [[String: Any]] = []
         for meeting in meetings {
             let clip = try load(meeting, from: directory)
@@ -48,9 +48,16 @@ enum RealNoiseBench {
             baseline["seconds"] = diarized.seconds
             baseline["rtf"] = diarized.seconds / clip.duration
             baseline["clusters"] = diarized.clusters.count
+            var variants: [String: Any] = ["baseline": baseline]
+            if wordsFirst {
+                do {
+                    for (k, v) in try await NoisyBench.wordsFirstVariants(audio: clip.samples, diarized: diarized,
+                                                                          ref: clip.reference, limit: clip.duration) { variants[k] = v }
+                } catch { variants["words_first_error"] = "\(error)" }
+            }
             rows.append([
                 "meeting": meeting, "condition": "recorded_room_noise",
-                "audio_seconds": clip.duration, "variants": ["baseline": baseline],
+                "audio_seconds": clip.duration, "variants": variants,
             ])
             SelfTest.log("noisy: \(meeting) recorded room noise baseline scored")
         }

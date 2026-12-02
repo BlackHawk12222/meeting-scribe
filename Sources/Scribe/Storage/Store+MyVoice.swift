@@ -118,6 +118,9 @@ extension Store {
     func deleteMyVoice() {
         guard let i = people.firstIndex(where: { $0.id == profile.myPersonID }) else { return }
         people[i].samples.removeAll()
+        // 0.8 review: "Only my voice" goes back to off, so setting the voice up again later
+        // doesn't silently turn the dictation filter back on.
+        UserDefaults.standard.set(false, forKey: DictationSettings.onlyMyVoiceKey)
         save()
     }
 

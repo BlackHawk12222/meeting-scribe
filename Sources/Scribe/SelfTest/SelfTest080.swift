@@ -42,6 +42,9 @@ enum SelfTest080 {
             "external_default_rejected": !CrowdMicBench.eligible(builtIn, defaultDevice: usb),
             "missing_default_rejected": !CrowdMicBench.eligible(builtIn, defaultDevice: nil),
         ]
+        let wf = wordsFirstChecks()
+        report["words_first"] = wf
+        failures += wf.filter { !$0.value }.keys.sorted().map { "Words first: \($0)" }
         report["crowd_mic_rules"] = micRules
         failures += micRules.filter { !$0.value }.keys.sorted().map { "Crowd microphone: \($0)" }
         if let path = SelfTest.argValue("--crowd-mic-reference"),
@@ -56,6 +59,33 @@ enum SelfTest080 {
             report["crowd_mic_acoustic"] = "skipped: requires paired external playback into a physical built-in microphone"
         }
         return (report, failures)
+    }
+
+    /// 0.8 step 4: words outside every diarizer turn become turns of the nearest / matching voice.
+    static func wordsFirstChecks() -> [String: Bool] {
+        let segs: [(start: Double, end: Double, label: String)] = [(0, 2, "S1"), (5, 7, "S2")]
+        let words = [Word(start: 0.5, end: 1.0, text: "covered", confidence: 0.9),
+                     Word(start: 2.5, end: 3.0, text: "missed", confidence: 0.9),
+                     Word(start: 4.6, end: 4.9, text: "late", confidence: 0.9)]
+        let extra = WordsFirst.extraTurns(words: words, segments: segs, audioSeconds: 10)
+        let unsure = [Word(start: 2.5, end: 3.0, text: "hmm", confidence: 0.2)]
+        var strict = WordsFirst.Options.standard
+        strict.minConfidence = 0.5
+        let long = [Word(start: 2.2, end: 2.6, text: "a", confidence: 0.9), Word(start: 2.8, end: 3.4, text: "b", confidence: 0.9)]
+        let byVoice = WordsFirst.extraTurns(words: long, segments: segs, audioSeconds: 10,
+                                            centroids: ["S1": [1, 0], "S2": [0, 1]], runEmbeddings: [0: [0, 1]])
+        let cut = WordsFirst.subtract((1, 6), [(0, 2), (5, 7)])
+        return [
+            "covered_word_adds_nothing": !extra.contains { $0.start < 2 },
+            "gap_word_goes_to_nearest": extra.contains { $0.label == "S1" && $0.start >= 2 && $0.end <= 3.2 },
+            "late_word_goes_to_next": extra.contains { $0.label == "S2" && $0.end <= 5 },
+            "never_overlaps_turns": extra.allSatisfy { e in segs.allSatisfy { e.end <= $0.start || e.start >= $0.end } },
+            "unsure_run_skipped_when_strict": WordsFirst.extraTurns(words: unsure, segments: segs, audioSeconds: 10, options: strict).isEmpty,
+            "unsure_run_kept_by_default": !WordsFirst.extraTurns(words: unsure, segments: segs, audioSeconds: 10).isEmpty,
+            "voice_overrides_time": byVoice.first?.label == "S2",
+            "subtract_middle": cut.count == 1 && abs(cut[0].0 - 2) < 1e-9 && abs(cut[0].1 - 5) < 1e-9,
+            "no_turns_no_guess": WordsFirst.extraTurns(words: words, segments: [], audioSeconds: 10).isEmpty,
+        ]
     }
 
     private static func realNoiseChecks() -> ([String: Any], [String]) {

@@ -33,6 +33,9 @@ struct Word: Codable, Hashable {
     var start: Double
     var end: Double
     var text: String
+    /// 0.8: how sure the speech model was (0...1, the lowest of the word's pieces). nil in
+    /// meetings processed before 0.8. Shown as lighter text when low (see UnsureWords).
+    var confidence: Float? = nil
 }
 
 /// One line of the transcript: who said what, and when.

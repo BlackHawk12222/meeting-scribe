@@ -577,13 +577,18 @@ actor SpeechEngine {
             let b = max(a, min(seg.endSample(sampleRate: 16_000), samples.count))
             if b > a { parts.append((start: a, audio: Array(samples[a..<b]))) }
         }
+        // 0.8 review: the voice filter awaits the embedding model. Clear the live state FIRST: the
+        // actor can run a new recording's liveVadStart during that await, and cancelling after it
+        // would wipe the NEW recording's live voice detection.
+        var liveCleared = false
         if let enrolledVoice, !parts.isEmpty {
+            liveVadCancel()
+            liveCleared = true
             parts = await DictationVoiceFilter.filter(parts, samples: samples, enrolled: enrolledVoice) { audio, spans in
                 try await self.embedSpans(samples: audio, spans: spans)
             }
             vadMode += " + enrolled voice"
             if parts.isEmpty {
-                liveVadCancel()
                 return DictationTranscript(text: "", audioSeconds: audioSeconds, speechSeconds: 0,
                                            vadSeconds: Date().timeIntervalSince(t0), asrSeconds: 0, vadMode: vadMode)
             }
@@ -625,7 +630,7 @@ actor SpeechEngine {
         if !parts.isEmpty { speech = Self.glue(parts.map { $0.audio }) }
         // No speech found at all? Keep the raw audio rather than risk dropping a quiet voice.
         let speculation = useTachys ? tachys.speculation : nil
-        liveVadCancel()
+        if !liveCleared { liveVadCancel() }
         let vadSeconds = Date().timeIntervalSince(t0)
 
         // Parakeet needs a little audio to work with: pad very short clips to 1 s.
@@ -996,7 +1001,7 @@ actor SpeechEngine {
     /// Speaker detection, then transcription, in the background with a live status line
     /// ("Finding speakers 40% · transcribing…"). (Running both at once was tried in 0.3 and was
     /// SLOWER on the CI Mac — 116 s vs 87 s for a 5-minute meeting — so they run one after the other.)
-    func process(samples: [Float], setting: DiarizerSetting = .auto,
+    func process(samples: [Float], setting: DiarizerSetting = .auto, wordsFirst: Bool? = nil,
                  progress: (@Sendable (String) -> Void)? = nil) async throws -> Output {
         guard asr != nil else { throw EngineError.notReady }
         let signpost = Perf.signposter.beginInterval("meeting")
@@ -1008,9 +1013,22 @@ actor SpeechEngine {
         }
         let t = try await transcribeTracked(samples: samples, tracker: tracker)
         Perf.log.info("meeting \(Double(samples.count) / 16_000, format: .fixed(precision: 0))s: speakers \(d.seconds, format: .fixed(precision: 1))s, transcript \(t.seconds, format: .fixed(precision: 1))s, wall \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s")
-        let utterances = Self.utterances(words: t.words, segments: d.segments)
+        let segments = await wordsFirstSegments(d.segments, words: t.words, clusters: d.clusters,
+                                                samples: samples, enabled: wordsFirst ?? WordsFirst.enabled)
+        let utterances = Self.utterances(words: t.words, segments: segments)
         return Output(words: t.words, utterances: utterances, clusters: d.clusters,
-                      diarizeSeconds: d.seconds, transcribeSeconds: t.seconds, rawSegments: d.segments)
+                      diarizeSeconds: d.seconds, transcribeSeconds: t.seconds, rawSegments: segments)
+    }
+
+    /// 0.8 "words first" (WordsFirst.swift): add the speech the recognizer heard but the diarizer
+    /// missed, as turns of the nearest (or clearly matching) voice.
+    func wordsFirstSegments(_ segments: [TimedSpeakerSegment], words: [Word], clusters: [SpeakerCluster],
+                            samples: [Float], enabled: Bool) async -> [TimedSpeakerSegment] {
+        guard enabled, !segments.isEmpty, !words.isEmpty else { return segments }
+        return await WordsFirst.fill(segments: segments, words: words, clusters: clusters,
+                                     audioSeconds: Double(samples.count) / 16_000) { spans in
+            try await self.embedSpans(samples: samples, spans: spans)
+        }
     }
 
     private func buildClusters(segments: [TimedSpeakerSegment], database: [String: [Float]]?,
@@ -1053,10 +1071,14 @@ actor SpeechEngine {
         for tok in tokens where !tok.token.isEmpty {
             if tok.token.hasPrefix(" ") || words.isEmpty {
                 words.append(Word(start: tok.startTime, end: tok.endTime,
-                                  text: tok.token.trimmingCharacters(in: .whitespaces)))
+                                  text: tok.token.trimmingCharacters(in: .whitespaces),
+                                  confidence: tok.confidence.isFinite ? tok.confidence : nil))
             } else {
                 words[words.count - 1].text += tok.token
                 words[words.count - 1].end = tok.endTime
+                if tok.confidence.isFinite {
+                    words[words.count - 1].confidence = min(words[words.count - 1].confidence ?? 1, tok.confidence)
+                }
             }
         }
         return words.filter { !$0.text.isEmpty }

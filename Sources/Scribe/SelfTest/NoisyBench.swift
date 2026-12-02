@@ -183,6 +183,48 @@ enum NoisyBench {
 
     static func r3(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
 
+    /// 0.8 "words first": transcribe the whole clip once, then add the words the diarizer missed as
+    /// turns (WordsFirst.swift). Three variants from one transcription:
+    ///   words_first       nearest speaker in time
+    ///   words_first_emb   + voice embedding for runs ≥ 1 s (moves a run to a clearly better voice)
+    ///   words_first_conf  nearest in time, but skip runs whose best word confidence < 0.5
+    static func wordsFirstVariants(audio y: [Float], diarized d: SpeechEngine.Diarized,
+                                   ref: [SelfTest.RefSeg], limit: Double) async throws -> [String: Any] {
+        let n = Int(limit / hop)
+        let speech = refSpeech(ref, limit: limit)
+        let t = try await SpeechEngine.shared.transcribe(samples: y)
+        var out: [String: Any] = [:]
+        func clip(_ s: [TimedSpeakerSegment]) -> [Seg] {
+            s.compactMap { g -> Seg? in
+                let a = max(0, Double(g.startTimeSeconds)), b = min(limit, Double(g.endTimeSeconds))
+                return b > a ? (a, b, g.speakerId) : nil
+            }
+        }
+        let te = Date()
+        let timeOnly = await WordsFirst.fill(segments: d.segments, words: t.words, clusters: d.clusters, audioSeconds: limit)
+        var v = score(ref: ref, hyp: clip(timeOnly), limit: limit)
+        v["asr_seconds"] = t.seconds
+        v["fill_seconds"] = Date().timeIntervalSince(te)
+        v["words"] = t.words.count
+        v["turns_added"] = timeOnly.count - d.segments.count
+        out["words_first"] = v
+        out["words_first_as_vad"] = vadScore(ref: speech, hyp: mask(clip(timeOnly).map { ($0.start, $0.end) }, n: n))
+        let tm = Date()
+        let withVoice = await WordsFirst.fill(segments: d.segments, words: t.words, clusters: d.clusters, audioSeconds: limit) { spans in
+            try await SpeechEngine.shared.embedSpans(samples: y, spans: spans)
+        }
+        var e = score(ref: ref, hyp: clip(withVoice), limit: limit)
+        e["fill_seconds"] = Date().timeIntervalSince(tm)
+        out["words_first_emb"] = e
+        var opt = WordsFirst.Options.standard
+        opt.minConfidence = 0.5
+        let sure = await WordsFirst.fill(segments: d.segments, words: t.words, clusters: d.clusters, audioSeconds: limit, options: opt)
+        var c = score(ref: ref, hyp: clip(sure), limit: limit)
+        c["turns_added"] = sure.count - d.segments.count
+        out["words_first_conf"] = c
+        return out
+    }
+
     // MARK: - Run
 
     static func run(seconds: Double) async throws -> [String: Any] {
@@ -204,8 +246,13 @@ enum NoisyBench {
             "seconds_per_meeting": seconds,
         ]
 
+        let wordsFirst = on("words_first")
+        if wordsFirst {
+            // Parakeet (meeting + dictation copies; the noisy suite otherwise loads only the diarizer).
+            try await SpeechEngine.shared.prepareDictation(model: .english, prewarm: false) { _, _ in }
+        }
         if let directory = RealNoiseBench.fixtureDirectory() {
-            out["real_noise_results"] = try await RealNoiseBench.run(directory: directory)
+            out["real_noise_results"] = try await RealNoiseBench.run(directory: directory, wordsFirst: wordsFirst)
             SelfTest.checkpoint(["noisy": out])
         }
 
@@ -300,6 +347,11 @@ enum NoisyBench {
                 // Diarizer's own speech detection, as a VAD
                 variants["baseline_as_vad"] = vadScore(ref: speech, hyp: mask(segs(dBase).map { ($0.start, $0.end) }, n: n))
 
+                if wordsFirst {
+                    do {
+                        for (k, v) in try await wordsFirstVariants(audio: y, diarized: dBase, ref: ref, limit: limit) { variants[k] = v }
+                    } catch { variants["words_first_error"] = "\(error)" }
+                }
                 if on("overlap") {
                     let d = try await SpeechEngine.shared.cluster(prepared, samples: y, setting: overlapSetting)
                     variants["overlap"] = score(ref: ref, hyp: segs(d), limit: limit)
