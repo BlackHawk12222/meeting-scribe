@@ -68,6 +68,15 @@ enum SelfTest081 {
             "segments_rekeyed": Set(m.segments.map(\.label)) == Set(m.clusters.map(\.key)),
             "talk_time_kept": abs(m.clusters.reduce(0) { $0 + $1.talkSeconds } - 61) < 1e-9,
             "single_voice_untouched": CallSplit.mergeSameVoice(segments: [(0, 1, "S1")], clusters: [tiny]).clusters.count == 1,
+            "mixed_voice_turns_reassigned": {
+                // S9 mixed two people: its first turn sounds like S1, its second like S3.
+                let orig: [CallSplit.Seg] = [(0, 2, "S1"), (2, 4, "S9"), (4, 6, "S9"), (6, 8, "S3")]
+                let merged: [CallSplit.Seg] = [(0, 2, "S1"), (2, 4, "S1"), (4, 6, "S1"), (6, 8, "S3")]
+                let r = CallSplit.reassign(original: orig, merged: merged, merges: ["S9": "S1"],
+                                           embeddings: [1: n([1, 0.1, 0]), 2: n([0.1, 1, 0])],
+                                           centroids: ["S1": n([1, 0, 0]), "S3": n([0, 1, 0])])
+                return r.map(\.label) == ["S1", "S1", "S3", "S3"]
+            }(),
         ]
         return (r, r.filter { !$0.value }.keys.sorted().map { "Call voices: \($0)" })
     }
@@ -101,7 +110,7 @@ enum SelfTest081 {
 
             // Raw call diarization (what 0.8.0 kept) vs merged (0.8.1).
             let raw = try await SpeechEngine.shared.diarize(samples: call, setting: .auto)
-            let merged = SpeechEngine.mergeCallVoices(raw)
+            let merged = await SpeechEngine.shared.mergeCallVoices(raw, samples: call)
             func voiceShare(_ d: SpeechEngine.Diarized) -> [String: [String: Double]] {
                 var out: [String: [String: Double]] = [:]
                 for c in d.clusters {

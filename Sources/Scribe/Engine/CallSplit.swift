@@ -129,6 +129,26 @@ enum CallSplit {
         return (segs, cl.sorted { $0.talkSeconds > $1.talkSeconds }, into)
     }
 
+    /// A merged-away voice can hold turns of two people (the clusterer mixed them). Each of its
+    /// turns that has its own embedding goes to the kept voice it sounds most like (centroids of
+    /// the kept voices from before the merge). `original` = the turns before merging, `merged` =
+    /// after (same order); `embeddings` by turn index.
+    static func reassign(original: [Seg], merged: [Seg], merges: [String: String],
+                         embeddings: [Int: [Float]], centroids: [String: [Float]]) -> [Seg] {
+        guard !centroids.isEmpty else { return merged }
+        var out = merged
+        for (i, s) in original.enumerated() where merges[s.label] != nil && i < out.count {
+            guard let e = embeddings[i], !e.isEmpty else { continue }
+            var best: (String, Float)?
+            for (k, c) in centroids {
+                let v = VoiceMath.cosine(e, c)
+                if v > (best?.1 ?? -2) { best = (k, v) }
+            }
+            if let b = best { out[i].label = b.0 }
+        }
+        return out
+    }
+
     /// Call clusters with "call:" keys and the call mark.
     static func markCall(_ clusters: [SpeakerCluster]) -> [SpeakerCluster] {
         clusters.map { c in

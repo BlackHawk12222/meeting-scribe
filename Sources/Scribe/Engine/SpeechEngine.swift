@@ -1049,7 +1049,8 @@ actor SpeechEngine {
         let t0 = Date()
         var call = Array(rawCall.prefix(samples.count))
         if call.count < samples.count { call += [Float](repeating: 0, count: samples.count - call.count) }
-        let dCall = Self.mergeCallVoices(try await diarize(samples: call, setting: .auto))
+        let callTurns = try await diarize(samples: call, setting: .auto)
+        let dCall = await mergeCallVoices(callTurns, samples: call)
         var roomSetting = setting
         if let n = setting.speakers { roomSetting.speakers = max(1, n - dCall.clusters.count) }
         let room = CallSplit.roomAudio(mix: samples, call: call)
@@ -1067,19 +1068,43 @@ actor SpeechEngine {
         return Diarized(segments: segments, clusters: clusters, seconds: Date().timeIntervalSince(t0))
     }
 
-    /// 0.8.1: one call voice split in two is merged back (CallSplit.mergeSameVoice).
-    static func mergeCallVoices(_ d: Diarized) -> Diarized {
+    /// 0.8.1: one call voice split in two is merged back (CallSplit.mergeSameVoice); the turns of
+    /// a merged-away voice then go one by one to the kept voice they sound most like
+    /// (CallSplit.reassign), so a cluster that mixed two people doesn't land on one of them whole.
+    func mergeCallVoices(_ d: Diarized, samples: [Float]) async -> Diarized {
         let segs = d.segments.map { (start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds), label: $0.speakerId) }
         let m = CallSplit.mergeSameVoice(segments: segs, clusters: d.clusters)
-        if !m.merges.isEmpty {
-            Perf.log.info("call voices: \(d.clusters.count) → \(m.clusters.count) (same voice merged)")
-            AppLog.log("meeting: call voices \(d.clusters.count) → \(m.clusters.count) (same voice merged)")
+        guard !m.merges.isEmpty else { return d }
+        var relabeled = m.segments
+        let audioSeconds = Double(samples.count) / 16_000
+        let idx = segs.indices.filter { m.merges[segs[$0].label] != nil && min(segs[$0].end, audioSeconds) - segs[$0].start >= 0.6 }
+        var moved = 0
+        if !idx.isEmpty,
+           let embs = try? await embedSpans(samples: samples, spans: idx.map { segs[$0].start..<min(segs[$0].end, audioSeconds) }),
+           embs.count == idx.count {
+            var e: [Int: [Float]] = [:]
+            for (k, i) in idx.enumerated() { e[i] = VoiceMath.normalize(embs[k]) }
+            let kept = Dictionary(d.clusters.filter { m.merges[$0.key] == nil && !$0.centroid.isEmpty }.map { ($0.key, $0.centroid) },
+                                  uniquingKeysWith: { a, _ in a })
+            let r = CallSplit.reassign(original: segs, merged: relabeled, merges: m.merges, embeddings: e, centroids: kept)
+            moved = zip(r, relabeled).filter { $0.0.label != $0.1.label }.count
+            relabeled = r
         }
-        let out = m.segments.map {
+        Perf.log.info("call voices: \(d.clusters.count) → \(m.clusters.count) (same voice merged, \(moved) turns moved)")
+        AppLog.log("meeting: call voices \(d.clusters.count) → \(m.clusters.count) (same voice merged, \(moved) turns moved)")
+        var talk: [String: Double] = [:]
+        for s in relabeled { talk[s.label, default: 0] += s.end - s.start }
+        let clusters = m.clusters.compactMap { c -> SpeakerCluster? in
+            guard let t = talk[c.key], t > 0 else { return nil }
+            var c = c
+            c.talkSeconds = t
+            return c
+        }.sorted { $0.talkSeconds > $1.talkSeconds }
+        let out = relabeled.map {
             TimedSpeakerSegment(speakerId: $0.label, embedding: [], startTimeSeconds: Float($0.start),
                                 endTimeSeconds: Float($0.end), qualityScore: 1)
         }
-        return Diarized(segments: out, clusters: m.clusters, seconds: d.seconds)
+        return Diarized(segments: out, clusters: clusters, seconds: d.seconds)
     }
 
     /// 0.8 "words first" (WordsFirst.swift): add the speech the recognizer heard but the diarizer
