@@ -961,6 +961,7 @@ struct MeetingsSettingsTab: View {
     @AppStorage("meetingSystemAudio") private var systemAudio = true
     @AppStorage("showMeetingScroll") private var showMeetingScroll = true
     @AppStorage("aiNotes") private var aiNotes = true
+    @AppStorage(WordsFirst.enabledKey) private var wordsFirst = WordsFirst.enabledByDefault
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -977,6 +978,12 @@ struct MeetingsSettingsTab: View {
                           isOn: $systemAudio)
                 NightDivider()
                 ToggleRow(title: "Show the capsule while a meeting records", detail: "A red dot and a timer at the edge of the screen", isOn: $showMeetingScroll)
+                NightDivider()
+                // 0.8: WordsFirst.swift. Off by default: it caught missed speech in recorded noisy
+                // rooms but added false speech in quiet ones (BENCHMARKS.md §L).
+                ToggleRow(title: "Catch more speech in noisy rooms",
+                          detail: "Also uses the transcript's words to find who spoke, for speech the speaker finder missed. Can add a little speech that wasn't there in quiet rooms.",
+                          isOn: $wordsFirst)
             }
             SettingsCard(title: "Notes") {
                 ToggleRow(title: "Write notes with Apple Intelligence",

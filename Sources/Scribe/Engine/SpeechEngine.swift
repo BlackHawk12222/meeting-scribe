@@ -1073,7 +1073,7 @@ actor SpeechEngine {
                             samples: [Float], enabled: Bool) async -> [TimedSpeakerSegment] {
         guard enabled, !segments.isEmpty, !words.isEmpty else { return segments }
         return await WordsFirst.fill(segments: segments, words: words, clusters: clusters,
-                                     audioSeconds: Double(samples.count) / 16_000) { spans in
+                                     audioSeconds: Double(samples.count) / 16_000, options: .app) { spans in
             try await self.embedSpans(samples: samples, spans: spans)
         }
     }

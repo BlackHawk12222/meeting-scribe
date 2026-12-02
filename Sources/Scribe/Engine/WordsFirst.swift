@@ -31,6 +31,9 @@ enum WordsFirst {
         static let standard = Options()
         /// Fewer false alarms: no padding, tighter gaps, 2+ words, words capped at 0.6 s.
         static let tight = Options(maxGap: 0.25, pad: 0, minRun: 0.2, minWords: 2, maxWordSeconds: 0.6)
+        /// What the app uses when the setting is on: tight + voice embeddings (best of the measured
+        /// variants on the recorded noisy clips, BENCHMARKS.md §L).
+        static let app = tight
     }
 
     /// Settings › Meetings switch (hidden default; see BENCHMARKS.md §L for why it is on or off).

@@ -7,6 +7,60 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## L. Scribe 0.8.0 "Words first" for meetings — 2026-12-01
+
+[Noisy run 46791762702](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46791762702)
+(commit `b02dc29`) and [noisy run 46793990139](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46793990139)
+(commit `d7002ec`, adds the "tight" rows) on a GitHub Actions `macos-26-arm64` runner: Apple M1
+(Virtual), no Neural Engine, macOS 26.7.2, Xcode 26.6. Options `--suite noisy --variants baseline,words_first`.
+Same data and scoring as §I (DER with overlap, no collar; parts are % of reference speaker time).
+The baseline rows of both runs match §I exactly.
+
+What it does: the whole recording is transcribed once (Parakeet v2, as the app already does);
+words whose middle lies outside every diarizer turn are grouped into runs and added as turns of
+the nearest speaker in time (`Engine/WordsFirst.swift`). Variants:
+- **standard**: runs padded 0.12 s, words ≤ 0.4 s apart, one word is enough.
+- **tight**: no padding, words ≤ 0.25 s apart, at least 2 words, a word counts for at most 0.6 s.
+- **+emb**: runs ≥ 1 s are embedded and moved to a clearly better-matching voice (cosine +0.08).
+- conf (standard, skip runs whose best word confidence < 0.5) was no better than standard.
+
+### Recorded room noise (NOTSOFAR-1, 60 s each, real noise)
+
+| Excerpt | Variant | DER | Missed | False alarm | Confusion |
+|---|---|---:|---:|---:|---:|
+| MTG_30884 | baseline (§I) | 65.7% | 56.7% | 0.5% | 8.4% |
+| | standard | 65.6% | 52.7% | 1.0% | 11.9% |
+| | standard + emb | 63.7% | 52.7% | 1.0% | 9.9% |
+| | tight | 65.4% | 54.0% | 0.5% | 10.8% |
+| | tight + emb | 63.6% | 54.0% | 0.5% | 9.1% |
+| MTG_30921 | baseline (§I) | 56.0% | 35.5% | 1.1% | 19.4% |
+| | standard | 52.6% | 26.3% | 4.7% | 21.5% |
+| | standard + emb | 51.2% | 26.3% | 4.7% | 20.2% |
+| | tight | 50.7% | 29.7% | 1.6% | 19.4% |
+| | tight + emb | 50.7% | 29.7% | 1.6% | 19.4% |
+
+### Software-mixed crowd noise (AMI ES2004a/b/c × DEMAND, mean of 3 meetings)
+
+| Variant | Clean DER / missed | 10 dB | 5 dB | 0 dB |
+|---|---:|---:|---:|---:|
+| baseline (§I) | 18.9% / 11.6% | 31.6% / 17.9% | 50.9% / 35.4% | 69.2% / 61.3% |
+| standard | 23.5% / 7.5% | 32.5% / 16.5% | 50.6% / 32.6% | 71.2% / 58.7% |
+| standard + emb | 24.1% / 7.5% | 32.8% / 16.5% | 50.4% / 32.6% | 72.1% / 58.7% |
+| tight | 19.2% / 10.1% | 31.8% / 17.6% | 50.9% / 34.5% | 69.4% / 60.6% |
+| tight + emb | 19.5% / 10.1% | 31.8% / 17.6% | 50.9% / 34.5% | 69.6% / 60.6% |
+
+False alarm with standard rose from 5.1% to 12.1% on clean AMI (tight: 6.2%). Extra cost: one
+whole-recording transcription the app already does, plus the fill (milliseconds) and, for +emb,
+one embedding call. Share of words below confidence 0.5 (the transcript's "unsure" color):
+3.1–4.8% on clean AMI, 6.1–11.9% at 10 dB, 13.5–28.0% at 5 dB, 15.2–35.2% at 0 dB,
+8.1% / 3.7% on the two recorded excerpts.
+
+**Decision:** kept, **off by default** (Settings › Meetings › "Catch more speech in noisy rooms",
+uses tight + emb). It cut missed speech everywhere and DER on both recorded excerpts
+(−2.1 and −5.3 points with tight + emb), but it did not improve mean AMI DER at any level and made
+clean AMI slightly worse (+0.3 to +0.6 points), so it fails the "no worse on clean" rule for a default.
+Two recorded excerpts are too few to justify a default on their own.
+
 ## I. Scribe 0.8.0 noisy-room baseline — 2026-12-01
 
 Measured before any production speech-pipeline changes in [GitHub Actions run 46767091358](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46767091358)

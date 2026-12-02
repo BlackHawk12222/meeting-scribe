@@ -103,6 +103,10 @@ enum SelfTest080 {
             "voice_overrides_time": byVoice.first?.label == "S2",
             "subtract_middle": cut.count == 1 && abs(cut[0].0 - 2) < 1e-9 && abs(cut[0].1 - 5) < 1e-9,
             "no_turns_no_guess": WordsFirst.extraTurns(words: words, segments: [], audioSeconds: 10).isEmpty,
+            "tight_needs_two_words": WordsFirst.extraTurns(words: words, segments: segs, audioSeconds: 10, options: .tight).isEmpty,
+            "tight_keeps_two_word_run": WordsFirst.extraTurns(words: long, segments: segs, audioSeconds: 10, options: .tight)
+                .contains { $0.label == "S1" && $0.start >= 2.2 - 1e-9 },
+            "off_by_default": !WordsFirst.enabledByDefault,
         ]
     }
 
