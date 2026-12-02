@@ -25,6 +25,11 @@ enum SelfTest090 {
         let n = notesChecks(); out["notes"] = n.0; fail += n.1
         let e = await MainActor.run { exportChecks() }; out["export"] = e.0; fail += e.1
         let s = searchChecks(); out["search"] = s.0; fail += s.1
+        // Unnamed call voices showed the raw key ("Speaker call:4").
+        let room: String = Store.fallbackName(key: "S2")
+        let call: String = Store.fallbackName(key: "call:S4")
+        out["speaker_fallback_names"] = [room, call]
+        if room != "Speaker 2" || call != "Call speaker 4" { fail.append("Speaker names: \(room) / \(call)") }
         let a = await MainActor.run { contrastChecks() }; out["accessibility"] = a.0; fail += a.1
         if let dir = SelfTest.argValue("--libri-dir") {
             do {

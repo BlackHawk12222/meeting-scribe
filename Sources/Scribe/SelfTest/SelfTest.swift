@@ -306,7 +306,7 @@ enum SelfTest {
         let processed = try await SpeechEngine.shared.process(samples: samples)
         let processSeconds = Date().timeIntervalSince(t0)
         let lines = processed.utterances.map {
-            NotesLine(speaker: "Speaker " + $0.speakerKey.replacingOccurrences(of: "S", with: ""), text: $0.text)
+            NotesLine(speaker: Store.fallbackName(key: $0.speakerKey), text: $0.text)
         }
         func encode(_ n: MeetingNotes) -> [String: Any] {
             ["method": n.method.rawValue, "seconds": n.seconds, "summary": n.summary, "key_points": n.keyPoints,

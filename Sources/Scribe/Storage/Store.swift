@@ -526,7 +526,15 @@ final class Store: ObservableObject {
         if let c = meeting.clusters.first(where: { $0.key == key }), let p = person(c.personID) {
             return p.name
         }
-        let n = key.replacingOccurrences(of: "S", with: "")
-        return "Speaker \(n)"
+        return Store.fallbackName(key: key)
+    }
+
+    /// 0.9: name for a speaker nobody named yet. "S2" → "Speaker 2"; a call voice ("call:S4") →
+    /// "Call speaker 4" (it showed the raw key, "Speaker call:4", and could read like room S4).
+    nonisolated static func fallbackName(key: String) -> String {
+        let isCall = CallSplit.isCallKey(key)
+        let bare = isCall ? String(key.dropFirst(CallSplit.keyPrefix.count)) : key
+        let n = bare.hasPrefix("S") ? String(bare.dropFirst()) : bare
+        return isCall ? "Call speaker \(n)" : "Speaker \(n)"
     }
 }

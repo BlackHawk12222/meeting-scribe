@@ -451,11 +451,13 @@ enum Snapshot {
         made += await serverCapture(env(ContentView(initialSelection: .meeting(meetingID))), size: NSSize(width: 1280, height: 1100),
                                     name: "S090_notes_decisions_light", dir: dir, chrome: true)
         for dark in [false, true] {
-            made += await serverCapture(env(MeetingsPage(selected: .constant(nil), query: .constant("thursday"))
-                                                .frame(width: nightSize.width, height: nightSize.height).background(Night.canvas)),
-                                        size: nightSize, name: "S090_search_results" + (dark ? "_dark" : "_light"), dir: dir, dark: dark)
+            // 0.9: the whole window (top bar with the query in Search), not the bare list.
+            made += await serverCapture(env(ContentView(section: .meetings, initialQuery: "thursday")),
+                                        size: nightSize, name: "S090_search_results" + (dark ? "_dark" : "_light"),
+                                        dir: dir, dark: dark, chrome: true)
         }
-        made += await serverCapture(env(ContentView(section: .settings, settingsPane: .meetings)), size: nightSize,
+        // Tall enough to show the "Catch more speech in noisy rooms" Auto / On / Off control.
+        made += await serverCapture(env(ContentView(section: .settings, settingsPane: .meetings)), size: NSSize(width: 1280, height: 1100),
                                     name: "S090_settings_meetings_light", dir: dir, chrome: true)
         // PDF export, page 1, rendered by PDFKit.
         if let m = store.meetings.first(where: { $0.id == meetingID }) {

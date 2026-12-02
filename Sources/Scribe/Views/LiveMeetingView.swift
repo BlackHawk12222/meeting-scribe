@@ -92,7 +92,7 @@ struct LiveMeetingView: View {
                         .font(.nightMeta).foregroundStyle(Night.text3)
                 }
             }
-            .frame(width: 170, alignment: .leading)
+            .frame(width: 214, alignment: .leading)
         }
         .padding(.horizontal, 24)
         .frame(height: 110)

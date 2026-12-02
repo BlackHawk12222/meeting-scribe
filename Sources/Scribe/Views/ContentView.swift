@@ -70,7 +70,7 @@ struct ContentView: View {
     private let settingsPane: SettingsPane?
 
     init(initialSelection: SidebarItem? = nil, section: NavSection? = nil, livePreview: LivePreview? = nil,
-         settingsPane: SettingsPane? = nil) {
+         settingsPane: SettingsPane? = nil, initialQuery: String = "") {
         var s: NavSection = section ?? .home
         var m: UUID? = nil
         switch initialSelection {
@@ -81,6 +81,7 @@ struct ContentView: View {
         }
         _section = State(initialValue: s)
         _selectedMeeting = State(initialValue: m)
+        _query = State(initialValue: initialQuery)
         self.livePreview = livePreview
         self.settingsPane = settingsPane
     }
