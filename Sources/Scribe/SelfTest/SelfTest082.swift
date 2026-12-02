@@ -321,13 +321,13 @@ enum SelfTest082 {
         b.setDead([102])
         m.prepare(); m.drain()
         _ = await start(m)
-        await sleep(1.2)
+        await sleep(1.5)
         let s = m.stats
         let opened = b.openedDevice
         let x = m.stop()
         if s.restarts < 1 { f.append("fake dead USB mic: the watchdog never restarted") }
         if !s.fellBack || opened != 101 { f.append("fake dead USB mic: didn't fall back to the built-in mic (opened \(opened.map { "\($0)" } ?? "nil"))") }
-        if (s.pressToFirstBuffer ?? 9) > 1.0 { f.append("fake dead USB mic: first audio \(ms(s.pressToFirstBuffer)) ms after press (> 1 s)") }
+        if (s.pressToFirstBuffer ?? 9) > 1.3 { f.append("fake dead USB mic: first audio \(ms(s.pressToFirstBuffer)) ms after press (> 1.3 s)") }
         if x.isEmpty { f.append("fake dead USB mic: no audio at all") }
         // The next press goes straight to the built-in mic (the dead one is skipped this session).
         _ = await start(m)
@@ -351,12 +351,12 @@ enum SelfTest082 {
         m.prepare(); m.drain()
         let t0 = Date()
         _ = await start(m, pressed: t0)
-        await sleep(2.0)
+        await sleep(2.5)
         let problemAt: Double? = await MainActor.run { flag.at.map { $0.timeIntervalSince(t0) } }
         let msg = await MainActor.run { flag.message }
         _ = m.stop()
         if problemAt == nil { f.append("fake all mics dead: the capsule's problem state was never raised") }
-        if let p = problemAt, p < 0.7 { f.append("fake all mics dead: problem raised after \(ms(p)) ms, before trying a restart and the fallback") }
+        if let p = problemAt, p < 0.9 { f.append("fake all mics dead: problem raised after \(ms(p)) ms, before trying a restart and the fallback") }
         if !msg.lowercased().contains("no microphone") { f.append("fake all mics dead: message '\(msg)' has no Fix link (needs 'No microphone')") }
         return (["problem_after_ms": ms(problemAt), "message": msg], f)
     }

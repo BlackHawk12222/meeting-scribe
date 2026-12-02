@@ -21,7 +21,7 @@
 //    "never listened"). Now a change during a take rebuilds the tap and restarts at once, keeping
 //    the audio recorded so far.
 //  • Watchdog: no audio buffers 250 ms after capture started → rebuild + restart the same mic; still
-//    nothing 500 ms later → fall back to the built-in mic (or the system default); still nothing →
+//    nothing 750 ms later → fall back to the built-in mic (or the system default); still nothing →
 //    `onProblem` (the capsule shows "No microphone sound"). A Bluetooth mic gets 3 s to wake first.
 //  • Short linger (dictation only, `lingerSeconds`): the mic keeps running ~1.5 s after a take, so a
 //    quick next press (double-tap hands-free, a retry) starts instantly and keeps the 0.4 s before the
@@ -96,7 +96,8 @@ struct MicEnvironment {
 enum MicWatchdog {
     enum Action: Equatable { case ok, wait(Double), restart, fallBack, giveUp }
     static let firstCheck = 0.25
-    static let recheck = 0.5
+    /// After a restart: how long to wait before trying another mic (a USB interface can be slow to wake).
+    static let recheck = 0.75
     /// A Bluetooth headset mic switching to its call mode can take 1-2 s to send audio.
     static let bluetoothPatience = 3.0
 
