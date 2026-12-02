@@ -47,7 +47,7 @@
         <desktop:Extension Category="windows.startupTask" Executable="Scribe.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="ScribeStartup" Enabled="false" DisplayName="@DISPLAY_NAME@" />
         </desktop:Extension>
-        <!-- Lets "scribe-app.exe --version" etc. start the packaged app from a terminal (used by CI). -->
+        <!-- Lets "scribe-app.exe" (with arguments) start the packaged app from a terminal; CI uses it. -->
         <uap3:Extension Category="windows.appExecutionAlias" Executable="Scribe.exe" EntryPoint="Windows.FullTrustApplication">
           <uap3:AppExecutionAlias>
             <desktop:ExecutionAlias Alias="scribe-app.exe" />

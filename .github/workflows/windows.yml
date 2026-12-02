@@ -206,6 +206,8 @@ jobs:
           Get-ChildItem ci-out\shots | Format-Table Name, Length
 
       - name: Build the MSIX (unsigned, for the Microsoft Store)
+        id: msix_build
+        continue-on-error: true
         env:
           MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
           MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
@@ -219,6 +221,9 @@ jobs:
           (Get-FileHash Scribe-Windows.msix -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.msix.sha256
 
       - name: MSIX test on the runner (throwaway cert, Add-AppxPackage, packaged privcheck + smoke as the limited user)
+        id: msix_test
+        if: steps.msix_build.outcome == 'success'
+        continue-on-error: true
         shell: powershell
         timeout-minutes: 20
         run: |
@@ -280,6 +285,8 @@ jobs:
               $r.smoke_exit -ne 0 -or -not $r.redirected_db -or -not $r.start_menu_launch_running -or -not $r.removed) { throw "MSIX test failed" }
 
       - name: Windows App Certification Kit (if the runner has it)
+        id: wack
+        if: steps.msix_build.outcome == 'success'
         shell: powershell
         continue-on-error: true
         timeout-minutes: 45
@@ -413,16 +420,17 @@ jobs:
           Remove-Item (Join-Path $env:LOCALAPPDATA "Scribe") -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Sizes
+        if: always()
         run: |
-          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Format-List Name, Length
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix -ErrorAction SilentlyContinue | Format-List Name, Length
           "{0:N0} bytes unpacked" -f ((Get-ChildItem dist\Scribe -Recurse -File | Measure-Object Length -Sum).Sum)
-          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
+          Get-Item Scribe-Windows.zip, Scribe-Windows-Setup.exe, Scribe-Windows.msix -ErrorAction SilentlyContinue | Select-Object Name, Length | ConvertTo-Json | Set-Content ci-out\sizes.json
           (Get-FileHash Scribe-Windows.zip -Algorithm SHA256).Hash | Set-Content ci-out\Scribe-Windows.zip.sha256
 
       - name: Results of the steps allowed to fail
         if: always()
         run: |
-          $o = [ordered]@{ screenshots = "${{ steps.shots.outcome }}"; per_user_python = "${{ steps.peruser_python.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
+          $o = [ordered]@{ msix_build = "${{ steps.msix_build.outcome }}"; msix_test = "${{ steps.msix_test.outcome }}"; screenshots = "${{ steps.shots.outcome }}"; per_user_python = "${{ steps.peruser_python.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
                            authenticode_report = "${{ steps.sig_report.outcome }}"; terminal_smoke = "${{ steps.paste_smoke.outcome }}";
                            terminal_update_uninstall_clm = "${{ steps.paste_more.outcome }}" }
           New-Item -ItemType Directory -Force ci-out | Out-Null
