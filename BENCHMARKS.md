@@ -7,6 +7,34 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+## P. Scribe 0.8.2 dictation starts listening on press — 2026-12-02
+
+[Targeted run 46994252711](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46994252711)
+(commit `a83b090`) on a GitHub Actions `macos-26-arm64` runner: Apple M1 (Virtual), no Neural
+Engine, macOS 26.7.2, Xcode 26.6. Its input is "Apple Virtual Sound Device" (48 kHz × 2 ch).
+**Runner / virtual Mac numbers only; no real-Mac microphone latency was measured.**
+
+**Real engine on the runner's virtual input** (MicCapture + AVAudioEngine, engine prepared first):
+
+| Press | press→capture-started | press→first buffer |
+|---|---:|---:|
+| Cold (engine stopped), 3 presses | 52 / 36 / 33 ms | 152 / 141 / 139 ms |
+| Within the 0.5 s test linger, 3 presses | 30 / 3 / 1 ms | 137 / 65 / 89 ms (+ 0 / 104 / 293 ms pre-roll) |
+
+The virtual device delivers ~100 ms buffers, so "first buffer" is mostly one buffer's length.
+The older startup check (`dictation_startup.press_to_mic_running_ms`, press → start completion on
+the main thread) read [52, 17] ms in this run vs [535, 33] ms in the 0.8.1 run 46810299893.
+Configuration change mid-take (engine stopped + AVAudioEngineConfigurationChange posted, as macOS
+does): the tap was rebuilt and restarted in 54 ms and audio kept coming (0.8.1 left the take silent).
+
+**Fake mic** (same MicCapture code on a pretend 16 kHz mic; measures Scribe's own path only):
+warm press→capture-started 0 ms, first buffer 7 ms, no rebuild at the press; config change mid-take
+0.25 ms of audio lost; config change while idle → rebuilt before the press; dead USB default →
+restart at 250 ms, built-in fallback, first audio at 1128 ms, next press 17 ms on the built-in mic;
+every mic dead → "No microphone sound" at 1875 ms; Bluetooth waking 1.5 s → no restart, first audio
+1510 ms, mic released at once; linger → 400 ms pre-roll, no gap, mic off after the linger;
+30 rapid press/release cycles (with and without linger) → the next take complete, no gap, mic off;
+USB mic unplugged mid-take → switched to the built-in mic, 0.4 ms lost.
 ## O. Scribe 0.9 preview: Only my voice (bigger test), accuracy guard baseline — 2026-12-01
 
 Where: GitHub Actions `macos-26` runner, **Apple M1 (Virtual)**, 3 cores, 7 GB RAM, no Neural
