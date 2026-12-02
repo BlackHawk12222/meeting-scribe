@@ -961,7 +961,7 @@ struct MeetingsSettingsTab: View {
     @AppStorage("meetingSystemAudio") private var systemAudio = true
     @AppStorage("showMeetingScroll") private var showMeetingScroll = true
     @AppStorage("aiNotes") private var aiNotes = true
-    @AppStorage(WordsFirst.enabledKey) private var wordsFirst = WordsFirst.enabledByDefault
+    @AppStorage(WordsFirst.modeKey) private var wordsFirstMode = WordsFirst.mode().rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -979,11 +979,13 @@ struct MeetingsSettingsTab: View {
                 NightDivider()
                 ToggleRow(title: "Show the capsule while a meeting records", detail: "A red dot and a timer at the edge of the screen", isOn: $showMeetingScroll)
                 NightDivider()
-                // 0.8: WordsFirst.swift. Off by default: it caught missed speech in recorded noisy
-                // rooms but added false speech in quiet ones (BENCHMARKS.md §L).
-                ToggleRow(title: "Catch more speech in noisy rooms",
-                          detail: "Also uses the transcript's words to find who spoke, for speech the speaker finder missed. Can add a little speech that wasn't there in quiet rooms.",
-                          isOn: $wordsFirst)
+                // 0.8.1: WordsFirst.swift. Auto by default: only when the recording measures loud
+                // (it helps in loud rooms and adds a little false speech in quiet ones, BENCHMARKS §L/§N).
+                SettingRow(title: "Catch more speech in noisy rooms",
+                           detail: "Also uses the transcript's words to find who spoke, for speech the speaker finder missed. Auto turns it on only when the recording is loud.") {
+                    NightSegmented(selection: $wordsFirstMode,
+                                   options: WordsFirst.Mode.allCases.map { (value: $0.rawValue, title: $0.title) })
+                }
             }
             SettingsCard(title: "Notes") {
                 ToggleRow(title: "Write notes with Apple Intelligence",

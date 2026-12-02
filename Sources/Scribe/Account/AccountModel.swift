@@ -236,6 +236,8 @@ final class AccountModel: ObservableObject {
             let opts = self.options
             let since = self.lastSynced ?? .distantPast
             let device = self.deviceID
+            // 0.8.1: deletions since the last sync become tombstones (SyncTombstones.swift).
+            SyncTombstones.recordLocalChanges(defaults: self.defaults)
             // 1. Download, open, merge.
             for item in try await client.fetchItems(s) {
                 guard let kind = SyncKind(rawValue: item.kind), opts.includes(kind) else { continue }
@@ -247,6 +249,7 @@ final class AccountModel: ObservableObject {
             let items = SyncPayload.collect(store: store, options: opts, defaults: self.defaults)
             let rows = try SyncPayload.rows(items, key: SymmetricKeyBox(key: key), user: s.userID, deviceID: device)
             try await client.upsert(s, rows: rows)
+            SyncTombstones.snapshot(defaults: self.defaults)
             // 3. Opt-in kinds that are off: not in the cloud.
             let off = SyncKind.allCases.filter { $0.optIn && !opts.includes($0) }.map(\.rawValue)
             try await client.deleteKinds(s, kinds: off)

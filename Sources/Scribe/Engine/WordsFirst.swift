@@ -36,10 +36,48 @@ enum WordsFirst {
         static let app = tight
     }
 
-    /// Settings › Meetings switch (hidden default; see BENCHMARKS.md §L for why it is on or off).
+    /// 0.8.0 Settings switch (on/off). Read once to carry an "on" over to the 0.8.1 mode.
     static let enabledKey = "meetingWordsFirst"
     static let enabledByDefault = false
-    static var enabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? enabledByDefault }
+
+    /// 0.8.1 Settings › Meetings › "Catch more speech in noisy rooms": Auto / On / Off.
+    /// Auto = only when the recording itself measures loud (RoomNoise, BENCHMARKS §N).
+    enum Mode: String, CaseIterable, Identifiable, Sendable {
+        case auto, on, off
+        var id: String { rawValue }
+        var title: String {
+            switch self { case .auto: return "Auto"; case .on: return "On"; case .off: return "Off" }
+        }
+    }
+    static let modeKey = "meetingWordsFirstMode"
+    static let defaultMode = Mode.auto
+    static func mode(_ d: UserDefaults = .standard) -> Mode {
+        if let raw = d.string(forKey: modeKey), let m = Mode(rawValue: raw) { return m }
+        // 0.8.0 had an on/off switch, off by default: "on" stays on; everything else becomes Auto.
+        if d.object(forKey: enabledKey) as? Bool == true { return .on }
+        return defaultMode
+    }
+
+    /// Whether to fill words in for this recording, and why (for scribe.log).
+    static func decide(mode: Mode, noise: RoomNoise?) -> (on: Bool, why: String) {
+        switch mode {
+        case .on: return (true, "on")
+        case .off: return (false, "off")
+        case .auto:
+            guard let n = noise else { return (false, "auto: too little audio to measure") }
+            let detail = String(format: "floor %.0f dBFS, speech %.0f dBFS, spread %.1f dB (loud below %.0f)",
+                                Double(n.floorDB), Double(n.speechDB), Double(n.spreadDB), Double(RoomNoise.loudSpreadDB))
+            return (n.isLoud, "auto: \(n.isLoud ? "loud" : "not loud"), \(detail)")
+        }
+    }
+
+    /// The app's decision for one recording (samples = the meeting audio, 16 kHz).
+    static func enabled(for samples: [Float], defaults: UserDefaults = .standard) -> Bool {
+        let m = mode(defaults)
+        let d = decide(mode: m, noise: m == .auto ? RoomNoise.estimate(samples) : nil)
+        AppLog.log("meeting: words first \(d.on ? "used" : "not used") (\(d.why))")
+        return d.on
+    }
 
     /// A run of words the diarizer did not cover: where it is (before trimming against turns) and
     /// how sure the recognizer was about its words.

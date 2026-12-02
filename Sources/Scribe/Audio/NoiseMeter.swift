@@ -51,3 +51,41 @@ struct NoiseMeter {
     static let title = "Too loud here"
     static let tip = "A closer mic helps Scribe hear you"
 }
+
+// MARK: - 0.8.1 how noisy a whole recording is
+
+/// The noise of a finished recording, for "Catch more speech in noisy rooms" on Auto.
+/// 100 ms frames; the quiet frames (10th percentile) are the room, the loud ones (90th) the
+/// talkers. Their gap is a rough signal-to-noise ratio that doesn't depend on the mic's gain.
+/// Measured on the noisy suite (BENCHMARKS §N): clean AMI ≈ 34 dB, the recorded NOTSOFAR rooms
+/// ≈ 18–19 dB, AMI + crowd noise at 10 / 5 / 0 dB ≈ 12 / 8.5 / 6 dB.
+struct RoomNoise: Equatable, Sendable {
+    var floorDB: Float
+    var speechDB: Float
+    var spreadDB: Float { speechDB - floorDB }
+
+    /// Below this spread the room counts as loud.
+    static let loudSpreadDB: Float = 25
+
+    var isLoud: Bool { spreadDB < Self.loudSpreadDB }
+
+    /// nil when there's too little audio to judge (under 3 s of non-silent frames).
+    static func estimate(_ samples: [Float], sampleRate: Int = 16_000) -> RoomNoise? {
+        let frame = sampleRate / 10
+        guard frame > 0, samples.count >= frame else { return nil }
+        var dbs: [Float] = []
+        dbs.reserveCapacity(samples.count / frame)
+        var i = 0
+        while i + frame <= samples.count {
+            var s: Float = 0
+            for k in i..<(i + frame) { s += samples[k] * samples[k] }
+            let db = 10 * log10(max(s / Float(frame), 1e-12))
+            if db > -80 { dbs.append(db) }          // digital silence (a muted stretch) isn't the room
+            i += frame
+        }
+        guard dbs.count >= 30 else { return nil }
+        dbs.sort()
+        func pct(_ p: Double) -> Float { dbs[min(dbs.count - 1, max(0, Int((Double(dbs.count - 1) * p).rounded())))] }
+        return RoomNoise(floorDB: pct(0.10), speechDB: pct(0.90))
+    }
+}

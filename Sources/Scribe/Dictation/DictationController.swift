@@ -259,6 +259,8 @@ final class DictationController: ObservableObject {
         }
         let pressed = Date()
         pressedAt = pressed
+        // 0.8.1: version line in scribe.log at the start of each dictation (off the main thread).
+        DispatchQueue.global(qos: .utility).async { AppLog.logVersion("dictation start") }
         // Start the live voice detector before the mic so no audio is missed.
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
         liveFeed = continuation

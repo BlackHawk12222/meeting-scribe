@@ -56,6 +56,8 @@ enum SelfTest072 {
         out["v077_usb_mic"] = a077.0; failures += a077.1
         let a080 = await SelfTest080.run()
         out["v080"] = a080.0; failures += a080.1
+        let a081 = await SelfTest081.run()
+        out["v081"] = a081.0; failures += a081.1
         let dict = await dictationCheck()
         out["dictation_startup"] = dict.0; failures += dict.1
         // 0.7.3.1: meetings still work with FluidAudio's TTS data stripped from the app.

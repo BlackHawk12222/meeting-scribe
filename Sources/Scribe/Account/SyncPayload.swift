@@ -13,8 +13,9 @@
 // dictation history, the profile name and photo.
 //
 // Merging (v1):
-//   • lists (dictionary, vocabulary, learned fixes, people, voiceprints) are UNIONED: nothing on
-//     this Mac is dropped. Known limit: a word deleted on one Mac comes back from another.
+//   • lists (dictionary, vocabulary, learned fixes, people, voiceprints) are UNIONED. 0.8.1: for
+//     dictionary, vocabulary and learned fixes a deletion travels as a tombstone and wins over an
+//     older copy (SyncTombstones.swift), so a deleted word stays deleted after a sync.
 //   • single values (styles, settings): the cloud copy wins only when it's newer than this Mac's
 //     last sync and came from another Mac; otherwise this Mac's values are uploaded.
 
@@ -120,6 +121,10 @@ enum SyncPayload {
         default:
             var dict: [String: Any] = [:]
             for key in k.defaultsKeys { if let v = defaults.object(forKey: key) { dict[key] = v } }
+            // 0.8.1: what was deleted stays deleted on every Mac (SyncTombstones.swift).
+            if SyncTombstones.kinds.contains(k) {
+                dict[SyncTombstones.payloadKey] = SyncTombstones.load(k, defaults: defaults).data
+            }
             return try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
         }
     }
@@ -159,21 +164,35 @@ enum SyncPayload {
         }
     }
 
+    /// 0.8.1: this Mac's tombstones merged with the cloud copy's (saved), for one kind.
+    static func mergedTombstones(_ k: SyncKind, remote: [String: Any], defaults: UserDefaults) -> SyncTombstones {
+        let t = SyncTombstones.load(k, defaults: defaults).merged(with: SyncTombstones.from(remote[SyncTombstones.payloadKey]))
+        t.save(k, defaults: defaults)
+        return t
+    }
+
     static func mergeDictionary(_ remote: [String: Any], defaults: UserDefaults) {
         let key = DictionaryReplacements.key
-        var local = defaults.array(forKey: key) as? [[String]] ?? []
-        let have = Set(local.compactMap { $0.first?.lowercased() })
-        for pair in remote[key] as? [[String]] ?? [] where pair.count == 2 && !have.contains(pair[0].lowercased()) {
+        let tomb = mergedTombstones(.dictionary, remote: remote, defaults: defaults)
+        var local = (defaults.array(forKey: key) as? [[String]] ?? []).filter { !tomb.isDead($0.first?.lowercased() ?? "") }
+        var have = Set(local.compactMap { $0.first?.lowercased() })
+        for pair in remote[key] as? [[String]] ?? [] where pair.count == 2 && !have.contains(pair[0].lowercased())
+            && !tomb.isDead(pair[0].lowercased()) {
             local.append(pair)
+            have.insert(pair[0].lowercased())
         }
         defaults.set(local, forKey: key)
     }
 
     static func mergeVocabulary(_ remote: [String: Any], defaults: UserDefaults) {
         let key = Vocabulary.key
-        var local = defaults.stringArray(forKey: key) ?? Vocabulary.defaults
-        let have = Set(local.map { $0.lowercased() })
-        for w in remote[key] as? [String] ?? [] where !have.contains(w.lowercased()) { local.append(w) }
+        let tomb = mergedTombstones(.vocabulary, remote: remote, defaults: defaults)
+        var local = (defaults.stringArray(forKey: key) ?? Vocabulary.defaults).filter { !tomb.isDead($0.lowercased()) }
+        var have = Set(local.map { $0.lowercased() })
+        for w in remote[key] as? [String] ?? [] where !have.contains(w.lowercased()) && !tomb.isDead(w.lowercased()) {
+            local.append(w)
+            have.insert(w.lowercased())
+        }
         defaults.set(local, forKey: key)
         if defaults.object(forKey: Vocabulary.boostKey) == nil, let b = remote[Vocabulary.boostKey] {
             defaults.set(b, forKey: Vocabulary.boostKey)
@@ -189,10 +208,12 @@ enum SyncPayload {
             .union(remote[FixLearner.blockedKey] as? [String] ?? [])
         defaults.set(Array(blocked).sorted(), forKey: FixLearner.blockedKey)
         let dec = JSONDecoder()
-        var items = (defaults.data(forKey: FixLearner.itemsKey)).flatMap { try? dec.decode([LearnedFix].self, from: $0) } ?? []
+        let tomb = mergedTombstones(.learned_fixes, remote: remote, defaults: defaults)
+        var items = ((defaults.data(forKey: FixLearner.itemsKey)).flatMap { try? dec.decode([LearnedFix].self, from: $0) } ?? [])
+            .filter { !tomb.isDead($0.id.uuidString) }
         let remoteItems = (remote[FixLearner.itemsKey] as? Data).flatMap { try? dec.decode([LearnedFix].self, from: $0) } ?? []
         let ids = Set(items.map(\.id))
-        for it in remoteItems where !ids.contains(it.id) && !blocked.contains(it.label) { items.append(it) }
+        for it in remoteItems where !ids.contains(it.id) && !blocked.contains(it.label) && !tomb.isDead(it.id.uuidString) { items.append(it) }
         if let d = try? JSONEncoder().encode(items) { defaults.set(d, forKey: FixLearner.itemsKey) }
         // 0.7.6 fix-up rules: union by fix; times seen = the higher count; approved on either Mac wins;
         // the on/off switch stays as this Mac has it; anything dismissed or deleted (blocked) stays gone.

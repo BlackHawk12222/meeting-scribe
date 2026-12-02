@@ -70,6 +70,65 @@ enum CallSplit {
         }
     }
 
+    // MARK: 0.8.1 call voices: merge a split voice back together
+
+    /// Two call voices this alike (cosine of their mean embeddings) are one person. The call track
+    /// is clean, close-mic audio, so a split there is the clusterer cutting one voice in two
+    /// (0.8.0: 2 real call voices came out as 3, BENCHMARKS §M). Same person scored 0.59–0.86 and
+    /// different people ≤ 0.35 on AMI (BENCHMARKS §A).
+    static let sameVoiceCosine: Float = 0.5
+    /// A call voice with less talk than this (seconds) is too small to be a person of its own when
+    /// a bigger call voice exists: it joins the closest one.
+    static let minVoiceSeconds = 3.0
+
+    /// Merge call clusters that are the same voice (and fold tiny ones into the closest voice).
+    /// Segments are re-keyed; the kept cluster gets the talk time and turn embeddings of both.
+    static func mergeSameVoice(segments: [Seg], clusters: [SpeakerCluster],
+                               threshold: Float = sameVoiceCosine,
+                               minSeconds: Double = minVoiceSeconds) -> (segments: [Seg], clusters: [SpeakerCluster], merges: [String: String]) {
+        var cl = clusters.sorted { $0.talkSeconds > $1.talkSeconds }
+        var into: [String: String] = [:]          // merged key → kept key
+        func absorb(_ small: Int, into big: Int) {
+            into[cl[small].key] = cl[big].key
+            for (k, v) in into where v == cl[small].key { into[k] = cl[big].key }
+            cl[big].talkSeconds += cl[small].talkSeconds
+            cl[big].spanEmbeddings += cl[small].spanEmbeddings
+            if !cl[big].spanEmbeddings.isEmpty { cl[big].centroid = VoiceMath.mean(cl[big].spanEmbeddings) }
+            cl.remove(at: small)
+        }
+        // 1. Same voice: the most alike pair first, again and again.
+        while cl.count > 1 {
+            var best: (Int, Int, Float)?
+            for i in 0..<cl.count where !cl[i].centroid.isEmpty {
+                for j in (i + 1)..<cl.count where !cl[j].centroid.isEmpty {
+                    let c = VoiceMath.cosine(cl[i].centroid, cl[j].centroid)
+                    if c >= threshold, c > (best?.2 ?? -2) { best = (i, j, c) }
+                }
+            }
+            guard let b = best else { break }
+            // i < j and the list is by talk time, so j is the smaller voice.
+            absorb(b.1, into: b.0)
+        }
+        // 2. Tiny voices join the closest bigger one (or the biggest when no voice to compare).
+        var k = cl.count - 1
+        while k > 0 {
+            if cl[k].talkSeconds < minSeconds {
+                var target = 0
+                if !cl[k].centroid.isEmpty {
+                    var bestC: Float = -2
+                    for t in 0..<k where !cl[t].centroid.isEmpty {
+                        let c = VoiceMath.cosine(cl[k].centroid, cl[t].centroid)
+                        if c > bestC { bestC = c; target = t }
+                    }
+                }
+                absorb(k, into: target)
+            }
+            k -= 1
+        }
+        let segs = segments.map { s -> Seg in (s.start, s.end, into[s.label] ?? s.label) }
+        return (segs, cl.sorted { $0.talkSeconds > $1.talkSeconds }, into)
+    }
+
     /// Call clusters with "call:" keys and the call mark.
     static func markCall(_ clusters: [SpeakerCluster]) -> [SpeakerCluster] {
         clusters.map { c in

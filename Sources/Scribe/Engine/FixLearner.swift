@@ -126,6 +126,44 @@ enum CorrectionStore {
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
     static let pendingLimit = 200
+    // 0.8.1 size caps (the oldest go first). A clip longer than this isn't kept at all (a cut clip
+    // would no longer match its text); 30 s is also about the longest piece a speech model trains on.
+    static let maxClipSeconds = 30.0
+    /// Saved pairs (WAV + JSON) take at most this much disk: ~200 MB ≈ 104 min of 16 kHz audio,
+    /// above the 60-minute personal-model goal.
+    static let maxSavedBytes = 200 * 1_000_000
+    /// Dictation clips waiting for a correction (besides the newest-200 rule).
+    static let maxPendingBytes = 100 * 1_000_000
+
+    static func clipTooLong(samples: Int, rate: Int = 16_000) -> Bool { Double(samples) / Double(rate) > maxClipSeconds }
+
+    /// Delete the oldest files until `dir` holds at most `maxBytes` (a WAV and its JSON go together).
+    /// Returns how many items were removed.
+    @discardableResult
+    static func enforceCap(_ dir: URL, maxBytes: Int) -> Int {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .creationDateKey, .contentModificationDateKey]
+        let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [])
+            .filter { ["wav", "json"].contains($0.pathExtension) }
+        var groups: [String: (bytes: Int, date: Date, urls: [URL])] = [:]
+        for f in files {
+            let v = try? f.resourceValues(forKeys: Set(keys))
+            let stem = f.deletingPathExtension().lastPathComponent
+            var g = groups[stem] ?? (bytes: 0, date: Date.distantFuture, urls: [URL]())
+            g.bytes += v?.fileSize ?? 0
+            g.date = min(g.date, v?.creationDate ?? v?.contentModificationDate ?? .distantPast)
+            g.urls.append(f)
+            groups[stem] = g
+        }
+        var total = groups.values.reduce(0) { $0 + $1.bytes }
+        var removed = 0
+        for g in groups.values.sorted(by: { $0.date < $1.date }) where total > maxBytes {
+            for u in g.urls { try? fm.removeItem(at: u) }
+            total -= g.bytes
+            removed += 1
+        }
+        return removed
+    }
 
     static func folder(_ base: URL) -> URL { base.appendingPathComponent("Corrections", isDirectory: true) }
     static func pending(_ base: URL) -> URL { folder(base).appendingPathComponent("pending", isDirectory: true) }
@@ -164,7 +202,7 @@ enum CorrectionStore {
 
     /// While on: keep a dictation's audio until it is corrected (or pushed out by newer ones).
     static func keepPending(_ base: URL, id: UUID, samples: [Float]) {
-        guard enabled, !samples.isEmpty else { return }
+        guard enabled, !samples.isEmpty, !clipTooLong(samples: samples.count) else { return }
         let dir = pending(base)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         writeWAV(samples, to: dir.appendingPathComponent("\(id.uuidString).wav"))
@@ -172,6 +210,7 @@ enum CorrectionStore {
             .sorted { ((try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
                     > ((try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast) }
         for f in files.dropFirst(pendingLimit) { try? FileManager.default.removeItem(at: f) }
+        enforceCap(dir, maxBytes: maxPendingBytes)
     }
 
     /// A corrected dictation: move its pending clip in and write the text pair. False = no clip.
@@ -186,19 +225,22 @@ enum CorrectionStore {
         guard (try? FileManager.default.copyItem(at: src, to: dst)) != nil else { return false }
         let size = ((try? FileManager.default.attributesOfItem(atPath: dst.path))?[.size] as? Int) ?? 0
         let secs = Double(max(0, size - 44)) / 32_000     // 16 kHz × 2 bytes
+        guard secs <= maxClipSeconds else { try? FileManager.default.removeItem(at: dst); return false }
         writePair(base, Pair(id: pid, source: "dictation", original: original, corrected: corrected, seconds: secs, savedAt: Date()))
+        enforceCap(folder(base), maxBytes: maxSavedBytes)
         return true
     }
 
     /// A corrected meeting line: its stretch of the recording + the text pair.
     @discardableResult
     static func saveClip(_ base: URL, samples: [Float], source: String, original: String, corrected: String) -> Bool {
-        guard enabled, !samples.isEmpty else { return false }
+        guard enabled, !samples.isEmpty, !clipTooLong(samples: samples.count) else { return false }
         let pid = UUID()
         try? FileManager.default.createDirectory(at: folder(base), withIntermediateDirectories: true)
         guard writeWAV(samples, to: folder(base).appendingPathComponent("\(pid.uuidString).wav")) else { return false }
         writePair(base, Pair(id: pid, source: source, original: original, corrected: corrected,
                              seconds: Double(samples.count) / 16_000, savedAt: Date()))
+        enforceCap(folder(base), maxBytes: maxSavedBytes)
         return true
     }
 

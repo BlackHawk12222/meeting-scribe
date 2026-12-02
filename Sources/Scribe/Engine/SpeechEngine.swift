@@ -1034,7 +1034,7 @@ actor SpeechEngine {
         let t = try await transcribeTracked(samples: samples, tracker: tracker)
         Perf.log.info("meeting \(Double(samples.count) / 16_000, format: .fixed(precision: 0))s: speakers \(d.seconds, format: .fixed(precision: 1))s, transcript \(t.seconds, format: .fixed(precision: 1))s, wall \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s")
         let segments = await wordsFirstSegments(d.segments, words: t.words, clusters: d.clusters,
-                                                samples: samples, enabled: wordsFirst ?? WordsFirst.enabled)
+                                                samples: samples, enabled: wordsFirst ?? WordsFirst.enabled(for: samples))
         let utterances = Self.utterances(words: t.words, segments: segments)
         return Output(words: t.words, utterances: utterances, clusters: d.clusters,
                       diarizeSeconds: d.seconds, transcribeSeconds: t.seconds, rawSegments: segments)
@@ -1049,7 +1049,7 @@ actor SpeechEngine {
         let t0 = Date()
         var call = Array(rawCall.prefix(samples.count))
         if call.count < samples.count { call += [Float](repeating: 0, count: samples.count - call.count) }
-        let dCall = try await diarize(samples: call, setting: .auto)
+        let dCall = Self.mergeCallVoices(try await diarize(samples: call, setting: .auto))
         var roomSetting = setting
         if let n = setting.speakers { roomSetting.speakers = max(1, n - dCall.clusters.count) }
         let room = CallSplit.roomAudio(mix: samples, call: call)
@@ -1065,6 +1065,21 @@ actor SpeechEngine {
         }.sorted { $0.talkSeconds > $1.talkSeconds }
         Perf.log.info("meeting room+call: room \(dRoom.clusters.count) voices, call \(dCall.clusters.count) voices, kept \(clusters.count)")
         return Diarized(segments: segments, clusters: clusters, seconds: Date().timeIntervalSince(t0))
+    }
+
+    /// 0.8.1: one call voice split in two is merged back (CallSplit.mergeSameVoice).
+    static func mergeCallVoices(_ d: Diarized) -> Diarized {
+        let segs = d.segments.map { (start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds), label: $0.speakerId) }
+        let m = CallSplit.mergeSameVoice(segments: segs, clusters: d.clusters)
+        if !m.merges.isEmpty {
+            Perf.log.info("call voices: \(d.clusters.count) → \(m.clusters.count) (same voice merged)")
+            AppLog.log("meeting: call voices \(d.clusters.count) → \(m.clusters.count) (same voice merged)")
+        }
+        let out = m.segments.map {
+            TimedSpeakerSegment(speakerId: $0.label, embedding: [], startTimeSeconds: Float($0.start),
+                                endTimeSeconds: Float($0.end), qualityScore: 1)
+        }
+        return Diarized(segments: out, clusters: m.clusters, seconds: d.seconds)
     }
 
     /// 0.8 "words first" (WordsFirst.swift): add the speech the recognizer heard but the diarizer

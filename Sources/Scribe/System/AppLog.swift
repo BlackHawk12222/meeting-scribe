@@ -12,6 +12,20 @@ enum AppLog {
     private static let lock = NSLock()
     private static let maxBytes = 1_000_000
 
+    /// 0.8.1: "Scribe 0.8.1 (build 90)", from the app's Info.plist (the version is compiled in).
+    static var versionTag: String {
+        let i = Bundle.main.infoDictionary
+        let v = i?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = i?["CFBundleVersion"] as? String ?? "?"
+        return "Scribe \(v) (build \(b))"
+    }
+
+    /// 0.8.1: one line with the version, so a log sent from a real Mac says which build wrote it.
+    /// `event` is "launch", "dictation start" or "meeting start".
+    static func logVersion(_ event: String) {
+        log("\(event): \(versionTag), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    }
+
     static func log(_ line: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())
         let data = Data("\(stamp) \(line)\n".utf8)

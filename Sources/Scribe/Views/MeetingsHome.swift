@@ -83,6 +83,38 @@ enum MeetingsNav {
 
     static func shouldReturn(pull: CGFloat) -> Bool { pull >= pullToReturn }
 
+    /// 0.8.1: the pull as scroll events, not as the page's overscroll. 0.8.0 only watched the
+    /// scroll view's bounds going past the top, which never happens with a mouse wheel and only
+    /// counted when AppKit's rubber band moved the page at the very moment of a scroll event, so
+    /// the pull often did nothing. Now: scrolling further up while the page is already at its top
+    /// adds up; past `pullToReturn` points (a wheel notch counts `pointsPerLine`) it goes back.
+    /// A gesture that started below the top (you scrolled up to read the title) never counts,
+    /// nor does momentum after a flick.
+    struct PullTracker: Equatable {
+        static let pointsPerLine: CGFloat = 14
+        /// A pause this long (seconds) between events starts a new pull.
+        static let gap: TimeInterval = 0.35
+        private(set) var total: CGFloat = 0
+        private var last: TimeInterval = -1
+        private var startedAtTop = false
+
+        /// `deltaY` > 0 = pulling the page down (scrolling up). `precise` = trackpad points,
+        /// otherwise wheel lines. `began` = a trackpad gesture began. Returns true = go back.
+        mutating func feed(deltaY: CGFloat, precise: Bool, atTop: Bool, began: Bool, momentum: Bool,
+                           time: TimeInterval) -> Bool {
+            if momentum { total = 0; startedAtTop = false; last = time; return false }
+            if began || last < 0 || time - last > Self.gap {
+                total = 0
+                startedAtTop = atTop
+            }
+            last = time
+            guard atTop, startedAtTop else { total = 0; if !atTop { startedAtTop = false }; return false }
+            if deltaY < 0 { total = 0; return false }
+            total += precise ? deltaY : deltaY * Self.pointsPerLine
+            return total >= MeetingsNav.pullToReturn
+        }
+    }
+
     /// ⌘[ always; Esc only when no text is being edited (Esc then belongs to the text field).
     static func isBackKey(keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags,
                           firstResponder: NSResponder?) -> Bool {
@@ -382,6 +414,8 @@ final class MeetingBackProbeView: NSView {
     private(set) weak var scrollView: NSScrollView?
     private var boundsObserver: NSObjectProtocol?
     private var keyMonitor: Any?
+    private var scrollMonitor: Any?
+    private var tracker = MeetingsNav.PullTracker()
     private var fired = false
     /// The raw pull at rest (measured when the meeting opens, at its top), so an inset quirk can
     /// never count as a pull.
@@ -403,6 +437,35 @@ final class MeetingBackProbeView: NSView {
                 return self.handleKey(e) ? nil : e
             }
         }
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                MainActor.assumeIsolated { _ = self?.handleScroll(e) }
+                return e
+            }
+        }
+    }
+
+    /// The page is at (or pulled past) its top.
+    var atTop: Bool { rawPull - rest >= -1 }
+
+    /// 0.8.1: a scroll event in this window over the meeting's page. true = it went back.
+    @discardableResult
+    /// `anywhere` (self-test only): skip the window / pointer-position checks for a synthetic event.
+    func handleScroll(_ e: NSEvent, anywhere: Bool = false) -> Bool {
+        guard let w = window, w.attachedSheet == nil, let sv = scrollView ?? enclosingScrollView else { return false }
+        if scrollView == nil { attachScrollObserver() }
+        if !anywhere {
+            guard e.window === w else { return false }
+            // Only over the meeting's page (not the rail or a popover).
+            let p = sv.convert(e.locationInWindow, from: nil)
+            guard sv.bounds.contains(p) else { return false }
+        }
+        let dy = e.scrollingDeltaY        // > 0 = toward the top (already follows natural scrolling)
+        let go = tracker.feed(deltaY: dy, precise: e.hasPreciseScrollingDeltas, atTop: atTop,
+                              began: e.phase.contains(.began) || e.phase.contains(.mayBegin),
+                              momentum: e.momentumPhase != [], time: e.timestamp)
+        if go { goBack() }
+        return go
     }
 
     /// The SwiftUI ScrollView's NSScrollView (it can appear a moment after we're in the window).
@@ -458,6 +521,7 @@ final class MeetingBackProbeView: NSView {
     func detach() {
         if let o = boundsObserver { NotificationCenter.default.removeObserver(o); boundsObserver = nil }
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
         Self.live.remove(self)
     }
 }

@@ -111,6 +111,7 @@ final class Recorder: ObservableObject {
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
         self.file = file
         self.currentURL = url
+        AppLog.logVersion("meeting start")      // 0.8.1
         AppLog.log("meeting start: mic=\(Permissions.micName(AVCaptureDevice.authorizationStatus(for: .audio))) noiseCleanup=\(noiseCleanup) systemAudio=\(Self.recordSystemAudio) (\(Permissions.systemAudioStatus().rawValue))")
         do {
             try startMic(voiceProcessing: noiseCleanup)

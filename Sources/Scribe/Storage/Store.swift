@@ -402,7 +402,7 @@ final class Store: ObservableObject {
                 d = try await SpeechEngine.shared.diarize(samples: samples, setting: setting)
             }
             let segments = await SpeechEngine.shared.wordsFirstSegments(d.segments, words: words, clusters: d.clusters,
-                                                                        samples: samples, enabled: WordsFirst.enabled)
+                                                                        samples: samples, enabled: WordsFirst.enabled(for: samples))
             guard let j = index(of: id) else { return }
             unlearnMeeting(id)   // old clusters are gone, so forget what they taught
             meetings[j].clusters = d.clusters

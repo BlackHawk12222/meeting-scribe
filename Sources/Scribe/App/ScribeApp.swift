@@ -76,6 +76,7 @@ final class AppModel: ObservableObject {
                 self.meetingOverlay.hide()
             }
         }.store(in: &bag)
+        AppLog.logVersion("launch")       // 0.8.1: which build wrote this log
         Task { await store.prepareEngine() }
         // Updates never restart Scribe while a meeting records or you're dictating.
         updater.isBusy = { [weak self] in

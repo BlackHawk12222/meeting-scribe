@@ -233,6 +233,15 @@ enum NoisyBench {
             try await SpeechEngine.shared.embedSpans(samples: y, spans: spans)
         }
         out["words_first_tight_emb"] = score(ref: ref, hyp: clip(tightVoice), limit: limit)
+        // 0.8.1 Auto: tight + emb (what the app runs) only when the recording measures loud.
+        let noise = RoomNoise.estimate(y)
+        let auto = WordsFirst.decide(mode: .auto, noise: noise)
+        out["room_noise"] = ["floor_db": noise.map { Double($0.floorDB) } ?? -99, "speech_db": noise.map { Double($0.speechDB) } ?? -99,
+                             "spread_db": noise.map { Double($0.spreadDB) } ?? -99, "loud": noise?.isLoud ?? false,
+                             "loud_below_db": Double(RoomNoise.loudSpreadDB)] as [String: Any]
+        var a = score(ref: ref, hyp: clip(auto.on ? tightVoice : d.segments), limit: limit)
+        a["words_first_used"] = auto.on
+        out["words_first_auto"] = a
         let unsure = t.words.filter { ($0.confidence ?? 1) < UnsureWords.threshold }.count
         out["unsure_word_share"] = Double(unsure) / Double(max(t.words.count, 1))
         return out
