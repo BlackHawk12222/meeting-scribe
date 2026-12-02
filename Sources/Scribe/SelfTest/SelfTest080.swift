@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 
 enum SelfTest080 {
@@ -30,6 +31,29 @@ enum SelfTest080 {
         if let dir = SelfTest.argValue("--libri-dir") {
             do { report["nearby_talker"] = try await NearbyTalkerBench.run(libriDir: dir) }
             catch { failures.append("Nearby-talker benchmark failed: \(error.localizedDescription)") }
+        }
+        let builtIn = MicDevice(id: 1, uid: "builtin", name: "Built-in", transport: kAudioDeviceTransportTypeBuiltIn)
+        let usb = MicDevice(id: 2, uid: "usb", name: "USB", transport: kAudioDeviceTransportTypeUSB)
+        let bluetooth = MicDevice(id: 3, uid: "bt", name: "Bluetooth", transport: kAudioDeviceTransportTypeBluetooth)
+        let micRules = [
+            "built_in_default": CrowdMicBench.eligible(builtIn, defaultDevice: builtIn),
+            "usb_rejected": !CrowdMicBench.eligible(usb, defaultDevice: usb),
+            "bluetooth_rejected": !CrowdMicBench.eligible(bluetooth, defaultDevice: bluetooth),
+            "external_default_rejected": !CrowdMicBench.eligible(builtIn, defaultDevice: usb),
+            "missing_default_rejected": !CrowdMicBench.eligible(builtIn, defaultDevice: nil),
+        ]
+        report["crowd_mic_rules"] = micRules
+        failures += micRules.filter { !$0.value }.keys.sorted().map { "Crowd microphone: \($0)" }
+        if let path = SelfTest.argValue("--crowd-mic-reference"),
+           let seconds = SelfTest.argValue("--crowd-mic-seconds").flatMap(Double.init) {
+            do {
+                report["crowd_mic_acoustic"] = try await CrowdMicBench.run(
+                    referenceURL: URL(fileURLWithPath: path), seconds: seconds)
+            } catch {
+                failures.append("Crowd microphone: \(error.localizedDescription)")
+            }
+        } else {
+            report["crowd_mic_acoustic"] = "skipped: requires paired external playback into a physical built-in microphone"
         }
         return (report, failures)
     }
