@@ -1001,15 +1001,35 @@ actor SpeechEngine {
     /// Speaker detection, then transcription, in the background with a live status line
     /// ("Finding speakers 40% · transcribing…"). (Running both at once was tried in 0.3 and was
     /// SLOWER on the CI Mac — 116 s vs 87 s for a 5-minute meeting — so they run one after the other.)
-    func process(samples: [Float], setting: DiarizerSetting = .auto, wordsFirst: Bool? = nil,
+    /// `callSamples` (0.8): the Mac's sound alone, aligned to `samples` (CallSplit.swift). With
+    /// call speech in it, room and call are diarized separately and call voices are marked.
+    func process(samples: [Float], callSamples: [Float]? = nil, setting: DiarizerSetting = .auto,
+                 wordsFirst: Bool? = nil,
                  progress: (@Sendable (String) -> Void)? = nil) async throws -> Output {
         guard asr != nil else { throw EngineError.notReady }
         let signpost = Perf.signposter.beginInterval("meeting")
         defer { Perf.signposter.endInterval("meeting", signpost) }
         let t0 = Date()
         let tracker = MeetingProgress(report: progress)
-        let d = try await diarize(samples: samples, setting: setting) { done, total in
-            Task { await tracker.speakers(done, total) }
+        var split: Diarized?
+        if let callSamples, CallSplit.hasSpeech(callSamples) {
+            do {
+                split = try await diarizeRoomAndCall(samples: samples, call: callSamples, setting: setting) { done, total in
+                    Task { await tracker.speakers(done, total) }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                Perf.log.error("room/call split failed (\(error.localizedDescription, privacy: .public)); one pass over the mix")
+            }
+        }
+        let d: Diarized
+        if let split {
+            d = split
+        } else {
+            d = try await diarize(samples: samples, setting: setting) { done, total in
+                Task { await tracker.speakers(done, total) }
+            }
         }
         let t = try await transcribeTracked(samples: samples, tracker: tracker)
         Perf.log.info("meeting \(Double(samples.count) / 16_000, format: .fixed(precision: 0))s: speakers \(d.seconds, format: .fixed(precision: 1))s, transcript \(t.seconds, format: .fixed(precision: 1))s, wall \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s")
@@ -1018,6 +1038,33 @@ actor SpeechEngine {
         let utterances = Self.utterances(words: t.words, segments: segments)
         return Output(words: t.words, utterances: utterances, clusters: d.clusters,
                       diarizeSeconds: d.seconds, transcribeSeconds: t.seconds, rawSegments: segments)
+    }
+
+    /// 0.8 room vs call: diarize the microphone (mix minus call) and the call track separately,
+    /// then merge (CallSplit.merge). The call is grouped on Auto; a "there were N people" setting
+    /// then means N minus the call voices in the room (at least 1). Room voices left with no turns
+    /// (only call echo) are dropped.
+    func diarizeRoomAndCall(samples: [Float], call rawCall: [Float], setting: DiarizerSetting,
+                            progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Diarized {
+        let t0 = Date()
+        var call = Array(rawCall.prefix(samples.count))
+        if call.count < samples.count { call += [Float](repeating: 0, count: samples.count - call.count) }
+        let dCall = try await diarize(samples: call, setting: .auto)
+        var roomSetting = setting
+        if let n = setting.speakers { roomSetting.speakers = max(1, n - dCall.clusters.count) }
+        let room = CallSplit.roomAudio(mix: samples, call: call)
+        let dRoom = try await diarize(samples: room, setting: roomSetting, progress: progress)
+        let segments = CallSplit.merge(room: dRoom.segments, call: dCall.segments)
+        var talk: [String: Double] = [:]
+        for s in segments { talk[s.speakerId, default: 0] += Double(s.durationSeconds) }
+        let clusters = (dRoom.clusters + CallSplit.markCall(dCall.clusters)).compactMap { c -> SpeakerCluster? in
+            guard let t = talk[c.key], t > 0 else { return nil }
+            var c = c
+            c.talkSeconds = t
+            return c
+        }.sorted { $0.talkSeconds > $1.talkSeconds }
+        Perf.log.info("meeting room+call: room \(dRoom.clusters.count) voices, call \(dCall.clusters.count) voices, kept \(clusters.count)")
+        return Diarized(segments: segments, clusters: clusters, seconds: Date().timeIntervalSince(t0))
     }
 
     /// 0.8 "words first" (WordsFirst.swift): add the speech the recognizer heard but the diarizer

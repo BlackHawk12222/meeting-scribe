@@ -17,6 +17,7 @@ struct LiveMeetingView: View {
     private var audioProblem: Recorder.AudioProblem? { preview?.problem ?? (preview == nil ? recorder.problem : nil) }
     private var systemAudioOn: Bool { preview?.systemAudio ?? recorder.systemAudioActive }
     private var elapsed: TimeInterval { preview?.elapsed ?? recorder.elapsed }
+    private var tooLoud: Bool { preview == nil && recorder.tooLoud }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -69,8 +70,17 @@ struct LiveMeetingView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Input").font(.nightMeta).foregroundStyle(Night.text3)
                 Text(systemAudioOn ? "Mic + Mac sound" : "Mac microphone").font(.nightHeadline).foregroundStyle(Night.text)
-                Text(recorder.noiseCleanupActive ? "Noise cleanup on · no upload" : "On-device · no upload")
-                    .font(.nightMeta).foregroundStyle(Night.text3)
+                if tooLoud {
+                    // 0.8: input level vs noise floor (NoiseMeter): the room drowns the voice.
+                    Text("\(NoiseMeter.title) · try a closer mic")
+                        .font(.nightMeta).foregroundStyle(Night.posterCoral)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(NoiseMeter.tip)
+                } else {
+                    Text(recorder.noiseCleanupActive ? "Noise cleanup on · no upload" : "On-device · no upload")
+                        .font(.nightMeta).foregroundStyle(Night.text3)
+                }
             }
             .frame(width: 170, alignment: .leading)
         }

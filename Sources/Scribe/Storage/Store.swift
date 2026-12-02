@@ -266,7 +266,11 @@ final class Store: ObservableObject {
         do {
             let started = Date()
             let samples = try SpeechEngine.loadSamples(url)
-            let out = try await SpeechEngine.shared.process(samples: samples, setting: setting) { line in
+            // 0.8: the call track kept next to the meeting (Recorder) → room and call split.
+            let callURL = CallSplit.sidecarURL(for: url)
+            var call: [Float]? = nil
+            if FileManager.default.fileExists(atPath: callURL.path) { call = try? SpeechEngine.loadSamples(callURL) }
+            let out = try await SpeechEngine.shared.process(samples: samples, callSamples: call, setting: setting) { line in
                 Task { @MainActor in self.progressText[id] = line }
             }
             guard let j = index(of: id) else { return }
@@ -384,12 +388,25 @@ final class Store: ObservableObject {
         meetings[i].status = .processing
         progressText[id] = "Re-grouping speakers…"
         do {
-            let samples = try SpeechEngine.loadSamples(audioURL(for: meetings[i]))
-            let d = try await SpeechEngine.shared.diarize(samples: samples, setting: DiarizerSetting(speakers: count))
+            let url = audioURL(for: meetings[i])
+            let samples = try SpeechEngine.loadSamples(url)
+            let setting = DiarizerSetting(speakers: count)
+            // 0.8: a meeting with a call track keeps room and call voices apart here too.
+            let callURL = CallSplit.sidecarURL(for: url)
+            var call: [Float]? = nil
+            if FileManager.default.fileExists(atPath: callURL.path) { call = try? SpeechEngine.loadSamples(callURL) }
+            let d: SpeechEngine.Diarized
+            if let call, CallSplit.hasSpeech(call) {
+                d = try await SpeechEngine.shared.diarizeRoomAndCall(samples: samples, call: call, setting: setting)
+            } else {
+                d = try await SpeechEngine.shared.diarize(samples: samples, setting: setting)
+            }
+            let segments = await SpeechEngine.shared.wordsFirstSegments(d.segments, words: words, clusters: d.clusters,
+                                                                        samples: samples, enabled: WordsFirst.enabled)
             guard let j = index(of: id) else { return }
             unlearnMeeting(id)   // old clusters are gone, so forget what they taught
             meetings[j].clusters = d.clusters
-            meetings[j].utterances = SpeechEngine.utterances(words: words, segments: d.segments)
+            meetings[j].utterances = SpeechEngine.utterances(words: words, segments: segments)
             meetings[j].status = .done
             applyLibrary(to: id)
         } catch {
@@ -487,6 +504,7 @@ final class Store: ObservableObject {
         guard let i = index(of: id) else { return }
         // Voices learned from this meeting stay in the library on purpose.
         try? FileManager.default.removeItem(at: audioURL(for: meetings[i]))
+        try? FileManager.default.removeItem(at: CallSplit.sidecarURL(for: audioURL(for: meetings[i])))
         meetings.remove(at: i)
         save()
     }

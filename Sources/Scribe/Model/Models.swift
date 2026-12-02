@@ -67,6 +67,9 @@ struct SpeakerCluster: Codable, Identifiable, Hashable {
     var confirmed: Bool = false
     /// A weaker guess shown as "Maybe Sam?" when we are not sure enough to auto-label.
     var suggestedPersonID: UUID?
+    /// 0.8: this voice came from the Mac's sound (someone on a call), not the room microphone.
+    /// nil in meetings processed before 0.8 (treated as room).
+    var isCall: Bool? = nil
 }
 
 enum MeetingStatus: String, Codable {

@@ -487,6 +487,8 @@ struct OverlayCapsule: View {
     var elapsed: TimeInterval? = nil
     /// Snapshot: freeze the frame (any value freezes the animation).
     var previewSpin: Double? = nil
+    /// 0.8: the input is too loud for the mic (NoiseMeter): a short coral note while listening.
+    var tooLoud = false
     /// Set by the panel when the capsule sits against a left/right screen edge.
     @Environment(\.overlayVertical) private var verticalEdge
 
@@ -555,6 +557,13 @@ struct OverlayCapsule: View {
                             barWidth: 2, spacing: vertical ? 2.5 : 2, maxLength: 16, style: .white, edgeFade: 0.3)
                     .animation(.easeOut(duration: 0.12), value: tape.recent(4))
                 timer(date, vertical: vertical)
+                if tooLoud && !vertical {
+                    Text("Too loud · closer mic")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Night.posterCoral)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
         case .recording:
             let layout = stack(vertical, h: 9, v: 8)
@@ -684,7 +693,7 @@ struct OverlayCapsule: View {
 
     private var accessibilityText: String {
         switch mode {
-        case .listening: return "Scribe is listening"
+        case .listening: return tooLoud ? "Scribe is listening. \(NoiseMeter.title). \(NoiseMeter.tip)." : "Scribe is listening"
         case .recording: return "Scribe is recording a meeting"
         case .transcribing: return "Scribe is thinking"
         case .message(let t, _): return t
@@ -698,6 +707,7 @@ struct OverlayCapsule: View {
         switch mode {
         case .message(let t, _): return t
         case .needsAccess: return "Copied · needs Accessibility to type"
+        case .listening where tooLoud: return "\(NoiseMeter.title). \(NoiseMeter.tip)."
         default: return ""
         }
     }
@@ -748,7 +758,7 @@ private struct NightCapsuleSurface: ViewModifier {
 struct DictationOverlayView: View {
     @EnvironmentObject var dictation: DictationController
     var body: some View {
-        OverlayCapsule(mode: mode, tape: dictation.tape)
+        OverlayCapsule(mode: mode, tape: dictation.tape, tooLoud: dictation.tooLoud)
     }
     private var mode: OverlayMode {
         switch dictation.state {

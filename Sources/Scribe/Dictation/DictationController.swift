@@ -101,6 +101,9 @@ final class DictationController: ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: 16)
     @Published private(set) var elapsed: TimeInterval = 0
+    /// 0.8: too loud for this mic right now (NoiseMeter.swift); the capsule says so.
+    @Published private(set) var tooLoud = false
+    private var noiseMeter = NoiseMeter()
 
     let hotkeys = HotkeyManager()
     private let mic = MicCapture()
@@ -164,6 +167,9 @@ final class DictationController: ObservableObject {
             self.levels.removeFirst()
             self.levels.append(level)
             self.tape.add(level)
+            if self.noiseMeter.feed(level: level, at: Date().timeIntervalSinceReferenceDate) {
+                self.tooLoud = self.noiseMeter.tooLoud
+            }
         }
         // Every slice of mic audio also goes to the live voice detector (see SpeechEngine).
         let box = liveFeedBox
@@ -289,6 +295,8 @@ final class DictationController: ObservableObject {
         startedAt = Date()
         elapsed = 0
         tape.reset()
+        noiseMeter.reset()
+        tooLoud = false
         state = .listening
         showOverlay()
         Perf.log.info("press → capsule: \(Date().timeIntervalSince(pressed) * 1000, format: .fixed(precision: 0))ms (models ready: \(self.store?.engineReady == true, privacy: .public))")

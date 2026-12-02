@@ -476,6 +476,7 @@ struct MeetingDetailView: View {
             Button { chipKey = c.key } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.nightBody).foregroundStyle(Night.text).lineLimit(1)
+                    if c.isCall == true { CallTag() }
                     if let s = suggestion, person == nil {
                         Text("maybe \(s.name)?").font(.nightMeta).foregroundStyle(Night.accent).lineLimit(1)
                     }
@@ -555,14 +556,23 @@ struct MeetingDetailView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(name).font(.nightHeadline).foregroundStyle(Night.text)
+                            if c?.isCall == true { CallTag() }
                             Button(Exporter.clock(u.start)) { audio.play(url: store.audioURL(for: m), from: u.start) }
                                 .buttonStyle(.plain)
                                 .font(.nightMeta).monospacedDigit()
                                 .foregroundStyle(Night.text3)
                                 .help("Play from here")
                         }
-                        Text(u.text).font(.nightReading).foregroundStyle(Night.text).lineSpacing(4).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if let marks = UnsureWords.marks(text: u.text, start: u.start, end: u.end, words: m.words) {
+                            // 0.8: unsure words lighter; the pencil fixes them (same flow as any line).
+                            Text(UnsureWords.styled(u.text, marks: marks, normal: Night.text, unsure: Night.text3))
+                                .font(.nightReading).lineSpacing(4).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .help(UnsureWords.help)
+                        } else {
+                            Text(u.text).font(.nightReading).foregroundStyle(Night.text).lineSpacing(4).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer(minLength: 0)
                     Button { editingLine = u } label: { Image(systemName: "pencil") }

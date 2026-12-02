@@ -191,7 +191,9 @@ enum MeetingMixer {
 
     /// mic + system (starting `systemOffset` seconds after the mic file starts; negative = before)
     /// → `out`. Summed and soft-limited so two loud sources don't clip.
-    static func mix(mic: URL, system: URL, systemOffset: Double, out: URL) throws -> Result {
+    /// `micGain` 0 (0.8) writes the call track alone, aligned to the mic file and soft-limited the
+    /// same way where the sum would not clip, so "mix minus call" gives back the microphone.
+    static func mix(mic: URL, system: URL, systemOffset: Double, out: URL, micGain: Float = 1) throws -> Result {
         let a = try AVAudioFile(forReading: mic, commonFormat: .pcmFormatFloat32, interleaved: false)
         let b = try AVAudioFile(forReading: system, commonFormat: .pcmFormatFloat32, interleaved: false)
         guard a.processingFormat.sampleRate == 16_000, b.processingFormat.sampleRate == 16_000 else {
@@ -220,7 +222,7 @@ enum MeetingMixer {
                 bufA.frameLength = 0
                 try a.read(into: bufA, frameCount: n)
                 let p = bufA.floatChannelData![0]
-                for i in 0..<Int(bufA.frameLength) { o[i] += p[i]; micPeak = max(micPeak, abs(p[i])) }
+                for i in 0..<Int(bufA.frameLength) { o[i] += micGain * p[i]; micPeak = max(micPeak, abs(p[i])) }
             }
             // System audio for this window: mic frames [pos, pos+n) ↔ system frames [pos-shift, …).
             let sysStart = pos - shift

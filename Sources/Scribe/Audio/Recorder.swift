@@ -28,6 +28,9 @@ final class Recorder: ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var level: Float = 0          // 0...1 for the meter
+    /// 0.8: the room is too loud for the mic (NoiseMeter.swift). Shown on the live meeting page.
+    @Published private(set) var tooLoud = false
+    private var noiseMeter = NoiseMeter()
     @Published private(set) var noiseCleanupActive = false
     /// 0.7.5: the Mac's sound (calls) is being recorded too.
     @Published private(set) var systemAudioActive = false
@@ -103,6 +106,7 @@ final class Recorder: ObservableObject {
         vpFallbackDone = false
         forceSystemMic = false
         micMonitor.reset(); systemMonitor.reset(); clock.reset()
+        noiseMeter.reset(); tooLoud = false
         let file = try AVAudioFile(forWriting: url, settings: MeetingMixer.wavSettings,
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
         self.file = file
@@ -193,7 +197,7 @@ final class Recorder: ObservableObject {
                 try? file.write(from: out)
             }
             let meter = To16kMono.level(peakOrRMS: Self.rms(r.mono))
-            DispatchQueue.main.async { self?.level = meter }
+            DispatchQueue.main.async { self?.setLevel(meter) }
         }
         engine.prepare()
         do { try engine.start() } catch {
@@ -226,6 +230,15 @@ final class Recorder: ObservableObject {
         do { try startMic(voiceProcessing: wantsNoiseCleanup && !vpFallbackDone) } catch {
             AppLog.log("meeting: mic restart failed: \(error.localizedDescription)")
             problem = .micNoAudio
+        }
+    }
+
+    private func setLevel(_ meter: Float) {
+        level = meter
+        guard isRecording else { return }
+        if noiseMeter.feed(level: meter, at: Date().timeIntervalSinceReferenceDate) {
+            tooLoud = noiseMeter.tooLoud
+            AppLog.log("meeting: too loud \(tooLoud) (floor \(Int(noiseMeter.floorDB)) dBFS, voice \(Int(noiseMeter.voiceDB)) dBFS)")
         }
     }
 
@@ -348,6 +361,7 @@ final class Recorder: ObservableObject {
         file = nil                       // closing the AVAudioFile finishes the WAV header
         isRecording = false
         level = 0
+        tooLoud = false
         problem = nil
         let mic = micMonitor.snapshot(), sys = systemMonitor.snapshot()
         AppLog.log("meeting stop: \(Int(duration)) s; mic \(String(format: "%.0f", mic.seconds)) s peak \(String(format: "%.4f", mic.loudest)); system \(String(format: "%.0f", sys.seconds)) s peak \(String(format: "%.4f", sys.loudest))")
@@ -359,6 +373,15 @@ final class Recorder: ObservableObject {
             defer { try? FileManager.default.removeItem(at: sURL) }
             guard hasSound else { return }
             let tmp = url.deletingPathExtension().appendingPathExtension("mixed.wav")
+            // 0.8: keep the call alone, aligned to the meeting file, so room and call voices are
+            // found separately (CallSplit.swift). Deleted with the meeting.
+            let callURL = CallSplit.sidecarURL(for: url)
+            do {
+                _ = try MeetingMixer.mix(mic: url, system: sURL, systemOffset: offset, out: callURL, micGain: 0)
+            } catch {
+                try? FileManager.default.removeItem(at: callURL)
+                AppLog.log("meeting: keeping the call track failed: \(error.localizedDescription)")
+            }
             do {
                 let r = try MeetingMixer.mix(mic: url, system: sURL, systemOffset: offset, out: tmp)
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
