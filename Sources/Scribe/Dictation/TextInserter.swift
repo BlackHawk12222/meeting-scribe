@@ -189,6 +189,12 @@ enum TextInserter {
         !flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty
     }
 
+    /// The keyboard itself (HID) plus the session's view (includes keys other software posted).
+    nonisolated static func currentModifierFlags() -> CGEventFlags {
+        CGEventFlags(rawValue: CGEventSource.flagsState(.hidSystemState).rawValue
+                     | CGEventSource.flagsState(.combinedSessionState).rawValue)
+    }
+
     /// How long to wait before putting the old clipboard back. Browsers and Electron apps read the
     /// pasteboard later (Firefox on a busy page especially), so they get longer. The restore is also
     /// skipped if anything wrote to the clipboard in between (changeCount).
@@ -219,10 +225,10 @@ enum TextInserter {
 
         // Wait until every modifier is really up (the hold key is right ⌥ by default; the toggle
         // shortcut is ⌃⌥Space): otherwise the app sees ⌥⌘V, which Firefox treats as a different
-        // command. Read the HID state (the keyboard itself), up to 1 s, then 30 ms more so the
+        // command. Read the HID + session state, up to 1 s, then 30 ms more so the
         // key-up has reached the app before our ⌘V.
         let waitStart = Date()
-        for _ in 0..<50 where modifiersHeld(CGEventSource.flagsState(.hidSystemState)) {
+        for _ in 0..<50 where modifiersHeld(currentModifierFlags()) {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         let waited = Int(Date().timeIntervalSince(waitStart) * 1000)
