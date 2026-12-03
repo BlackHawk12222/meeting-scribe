@@ -7,9 +7,9 @@
 //   modifiers   – the "is a key still held" test used before ⌘V (right ⌥ hold key, ⌃⌥Space)
 //   restore     – old clipboard put back after 600 ms (900 ms in browsers/Electron)
 //   log         – exactly one "paste:" line per insertion in scribe.log, without the text
-//   runner      – the real insert() on the runner (Accessibility can't be granted there, so it
-//                 must take the clipboard + "needs Accessibility" path), and a ⌘V posted into a
-//                 test NSTextView window in Scribe's own process. GitHub runner = virtual Mac.
+//   runner      – the real insert() on the runner, and (when the runner trusts Scribe for
+//                 Accessibility, as macos-26 did) real pastes into TextEdit (⌘V and type mode),
+//                 Firefox (also with right ⌥ still held) and Chrome. GitHub runner = virtual Mac.
 
 import AppKit
 import ApplicationServices
@@ -25,7 +25,7 @@ enum SelfTest083 {
         let p = planCheck(); out["plan"] = p.0; fail += p.1
         let e = eventCheck(); out["events"] = e.0; fail += e.1
         let l = await logCheck(); out["log_and_runner_insert"] = l.0; fail += l.1
-        let w = await textViewCheck(); out["textview_runner"] = w.0; fail += w.1
+        let w = await appPasteCheck(); out["real_apps_runner"] = w.0; fail += w.1
         out["browsers_on_runner"] = browsers()
         for f in fail { log("v083 FAIL: \(f)") }
         log(fail.isEmpty ? "v083 paste-everywhere checks: ALL PASS" : "v083 paste-everywhere: \(fail.count) failed")
@@ -175,55 +175,194 @@ enum SelfTest083 {
         return (r, fail)
     }
 
-    // MARK: ⌘V into a test NSTextView (Scribe's own process, runner)
+    // MARK: Real apps on the runner (TextEdit, Firefox, Chrome)
+    //
+    // The macos-26 runner turned out to trust Scribe for Accessibility (run 46998367297), so the
+    // real thing can run: the app in front, the real FocusTracker probe, TextInserter.insert, a real
+    // ⌘V. TextEdit (an NSTextView) is read back through Accessibility. The browsers load a local
+    // page whose full-window <textarea> copies its value into the page title on every input, and
+    // the window title is read through Accessibility (works even when the page's own
+    // accessibility is off). Firefox also runs with right ⌥ held when insert() starts and released
+    // 300 ms later, like letting go of the hold key.
 
-    @MainActor static var testWindow: NSWindow?
+    static func axString(_ el: AXUIElement, _ attr: String) -> String? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success else { return nil }
+        return v as? String
+    }
 
-    static func textViewCheck() async -> ([String: Any], [String]) {
-        let probe = "Scribe textview probe \(UUID().uuidString.prefix(6))"
-        let setup: Bool = await MainActor.run {
-            let w = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 420, height: 160),
-                             styleMask: [.titled], backing: .buffered, defer: false)
-            w.isReleasedWhenClosed = false
-            let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 420, height: 160))
-            tv.isEditable = true
-            tv.isRichText = false
-            w.contentView = tv
-            NSApp.activate()
-            w.makeKeyAndOrderFront(nil)
-            w.makeFirstResponder(tv)
-            testWindow = w
-            return w.firstResponder === tv
+    static func axElement(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v,
+              CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    static func window(of pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1)
+        if let w = axElement(app, kAXFocusedWindowAttribute) ?? axElement(app, kAXMainWindowAttribute) { return w }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v) == .success,
+              let list = v as? [AXUIElement] else { return nil }
+        return list.first
+    }
+
+    static func title(of pid: pid_t) -> String? { window(of: pid).flatMap { axString($0, kAXTitleAttribute) } }
+
+    /// Click the middle of the app's window (the page's textarea fills it).
+    static func clickCenter(of pid: pid_t) -> Bool {
+        guard let w = window(of: pid) else { return false }
+        var pv: CFTypeRef?, sv: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &pv) == .success,
+              AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sv) == .success else { return false }
+        var pos = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(pv as! AXValue, .cgPoint, &pos)
+        AXValueGetValue(sv as! AXValue, .cgSize, &size)
+        let p = CGPoint(x: pos.x + size.width / 2, y: pos.y + size.height * 0.6)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(60_000)
         }
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        let (keyWin, front, access): (Bool, Bool, Bool) = await MainActor.run {
-            (testWindow?.isKeyWindow ?? false, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
-             TextInserter.postEventAccess)
+        return true
+    }
+
+    static func waitUntil(_ seconds: Double, _ cond: () async -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if await cond() { return true }
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        // Clipboard + the same ⌘V events dictation posts, once to the HID stream and once to our pid.
-        var landed: [String: Bool] = [:]
-        for route in ["hid", "pid"] {
-            let text = "\(probe) \(route)"
-            await MainActor.run {
-                _ = TextInserter.write(text, to: .general)
-                (testWindow?.contentView as? NSTextView)?.string = ""
-            }
-            try? await Task.sleep(nanoseconds: 60_000_000)
-            await TextInserter.pressCommandV(pid: route == "pid" ? ProcessInfo.processInfo.processIdentifier : nil)
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            landed[route] = await MainActor.run { (testWindow?.contentView as? NSTextView)?.string.contains(text) ?? false }
+        return await cond()
+    }
+
+    static func launch(_ appURL: URL, args: [String], open urls: [URL] = []) async -> NSRunningApplication? {
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        cfg.arguments = args
+        cfg.createsNewApplicationInstance = urls.isEmpty
+        if urls.isEmpty { return try? await NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) }
+        return try? await NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: cfg)
+    }
+
+    static func appPasteCheck() async -> ([String: Any], [String]) {
+        let trusted = await MainActor.run { Permissions.accessibilityGranted }
+        let access = await MainActor.run { TextInserter.postEventAccess }
+        var out: [String: Any] = ["machine": "GitHub runner (virtual Mac)", "ax_trusted": trusted, "post_event_access": access]
+        guard trusted, access else {
+            out["skipped"] = "runner doesn't trust Scribe for Accessibility: real paste into other apps can't run"
+            return (out, [])
         }
-        await MainActor.run { testWindow?.orderOut(nil); testWindow = nil }
         var fail: [String] = []
-        // Only a failure when macOS says we may post events (it never does on GitHub's runner).
-        if access, !(landed["hid"] ?? false) && !(landed["pid"] ?? false) {
-            fail.append("textview: post-event access granted but ⌘V never landed")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scribe-paste-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let page = dir.appendingPathComponent("paste.html")
+        try? Data("""
+        <!doctype html><html><head><meta charset="utf-8"><title>scribe-ready</title>
+        <style>html,body{margin:0;height:100%}textarea{position:fixed;inset:0;width:100%;height:100%;font-size:20px}</style></head>
+        <body><textarea id="t" autofocus></textarea><script>
+        const t=document.getElementById('t');t.focus();
+        t.addEventListener('input',()=>{document.title='got:'+t.value.trim()});
+        </script></body></html>
+        """.utf8).write(to: page)
+
+        // TextEdit: ⌘V (type mode off), then type mode on (the Settings test path).
+        let defaults = UserDefaults.standard
+        let savedDirect = defaults.object(forKey: "directInsert")
+        defaults.set(false, forKey: "directInsert")
+        let te = await TypingTest.run()
+        out["textedit_cmdV"] = ["ok": te.ok, "method": te.report?.method ?? "none", "message": te.message]
+        if !te.ok || te.report?.outcome != .pasted { fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
+        defaults.set(true, forKey: "directInsert")
+        let te2 = await TypingTest.run()
+        out["textedit_type_mode"] = ["ok": te2.ok, "method": te2.report?.method ?? "none", "message": te2.message]
+        if !te2.ok { fail.append("apps: TextEdit type mode didn't land (\(te2.message))") }
+        if let savedDirect { defaults.set(savedDirect, forKey: "directInsert") } else { defaults.removeObject(forKey: "directInsert") }
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit") { app.terminate() }
+
+        // Browsers.
+        let browsers: [(String, String, (URL) -> [String])] = [
+            ("firefox", "org.mozilla.firefox", { prof in
+                try? FileManager.default.createDirectory(at: prof, withIntermediateDirectories: true)
+                let prefs = [
+                    "browser.shell.checkDefaultBrowser\", false", "browser.aboutwelcome.enabled\", false",
+                    "startup.homepage_welcome_url\", \"\"", "browser.startup.homepage_override.mstone\", \"ignore\"",
+                    "datareporting.policy.dataSubmissionEnabled\", false", "toolkit.telemetry.reportingpolicy.firstRun\", false",
+                    "trailhead.firstrun.didSeeAboutWelcome\", true", "browser.tabs.warnOnClose\", false",
+                    "app.update.disabledForTesting\", true",
+                ].map { "user_pref(\"\($0));" }.joined(separator: "\n")
+                try? Data(prefs.utf8).write(to: prof.appendingPathComponent("user.js"))
+                return ["-no-remote", "-new-instance", "-profile", prof.path, page.absoluteString]
+            }),
+            ("chrome", "com.google.Chrome", { prof in
+                ["--user-data-dir=\(prof.path)", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+                 "--disable-features=Translate,ChromeWhatsNewUI", "--new-window", page.absoluteString]
+            }),
+        ]
+        for (name, bundle, argsFor) in browsers {
+            var row: [String: Any] = [:]
+            defer { out[name] = row }
+            guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+                row["skipped"] = "not installed on this runner"; continue
+            }
+            let app = await launch(appURL, args: argsFor(dir.appendingPathComponent("\(name)-profile")))
+            guard let app else { row["skipped"] = "couldn't launch"; continue }
+            let pid = app.processIdentifier
+            defer { app.terminate(); let a = app; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !a.isTerminated { a.forceTerminate() } } }
+            let loaded = await waitUntil(40) { (title(of: pid) ?? "").contains("scribe-ready") }
+            row["page_loaded"] = loaded
+            if !loaded { row["skipped"] = "page never loaded (title \(title(of: pid) ?? "none"))"; continue }
+            app.activate()
+            let front = await waitUntil(8) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+            row["in_front"] = front
+            if !front { row["skipped"] = "couldn't bring \(name) to the front"; continue }
+            _ = clickCenter(of: pid)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            for attempt in (name == "firefox" ? ["plain", "right_option_held"] : ["plain"]) {
+                let probe = "scribe paste probe \(attempt) \(Int.random(in: 1000...9999))"
+                let before = "previous clipboard \(UUID().uuidString.prefix(6))"
+                await MainActor.run { _ = TextInserter.write(before, to: .general, transient: false) }
+                // Clear the textarea (select all + delete through real keys) for the second run.
+                if attempt != "plain" {
+                    for (key, flags) in [(CGKeyCode(kVK_ANSI_A), CGEventFlags.maskCommand), (CGKeyCode(kVK_Delete), [])] {
+                        for down in [true, false] {
+                            let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down); e?.flags = flags
+                            e?.post(tap: .cghidEventTap); usleep(20_000)
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    // Right ⌥ down now, up 300 ms later — insert() must wait for it.
+                    let optDown = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: true)
+                    optDown?.type = .flagsChanged
+                    optDown?.flags = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
+                    optDown?.post(tap: .cghidEventTap)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                        let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: false)
+                        up?.type = .flagsChanged
+                        up?.flags = []
+                        up?.post(tap: .cghidEventTap)
+                    }
+                }
+                let target = await MainActor.run { FocusTracker.capture() }
+                let start = scribeLogSize()
+                let rep = await TextInserter.insert(probe, target: target, restoreClipboard: true)
+                let landed = await waitUntil(4) { (title(of: pid) ?? "").contains("got:\(probe)") }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                let restored = await MainActor.run { NSPasteboard.general.string(forType: .string) == before }
+                let line = newLogLines(since: start).last(where: { $0.contains(" paste: ") })
+                    .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" } ?? "none"
+                row[attempt] = ["probe_saw": "\(target?.role ?? "none")/\(target?.editable.rawValue ?? "none")",
+                                "outcome": rep.outcome.rawValue, "landed": landed, "clipboard_restored": restored,
+                                "final_title_prefix": String((title(of: pid) ?? "none").prefix(60)), "log": line]
+                log("v083 \(name) \(attempt) (runner/virtual Mac): probe \(target?.role ?? "none")/\(target?.editable.rawValue ?? "none"), outcome \(rep.outcome.rawValue), landed \(landed), restored \(restored)")
+                if rep.outcome != .pasted { fail.append("apps: \(name) \(attempt) outcome \(rep.outcome.rawValue)") }
+                else if !landed { fail.append("apps: \(name) \(attempt) ⌘V didn't land (title \(title(of: pid)?.prefix(60) ?? "none"))") }
+                if !restored { fail.append("apps: \(name) \(attempt) old clipboard not restored") }
+                if attempt == "right_option_held", !line.contains("mods_wait=") { fail.append("apps: \(name) no mods_wait in log") }
+            }
         }
-        let note = access ? "post-event access granted on this runner"
-            : "runner has no Accessibility/post-event access: macOS drops synthetic keys, so 'landed' is expected false here (informational)"
-        log("v083 textview (runner/virtual Mac): first responder \(setup), key window \(keyWin), Scribe in front \(front), post access \(access), landed \(landed)")
-        return (["machine": "GitHub runner (virtual Mac)", "first_responder": setup, "key_window": keyWin,
-                 "scribe_in_front": front, "post_event_access": access, "landed": landed, "note": note], fail)
+        try? FileManager.default.removeItem(at: dir)
+        return (out, fail)
     }
 
     static func browsers() -> [String: Any] {
@@ -231,7 +370,6 @@ enum SelfTest083 {
         for (name, id) in [("firefox", "org.mozilla.firefox"), ("chrome", "com.google.Chrome"), ("safari", "com.apple.Safari")] {
             out[name] = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
         }
-        out["paste_into_browser"] = "not run: posting keys into another app needs Accessibility, which GitHub's runner can't grant to Scribe"
         return out
     }
 }
