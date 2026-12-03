@@ -114,7 +114,13 @@ enum TextInserter {
                                inFront: inFrontSeen, modifierWaitMs: pasteInfo?.modifierWaitMs,
                                secureInput: IsSecureEventInputEnabled(), restoreMs: pasteInfo?.restoreMs,
                                outcome: o, ms: r.milliseconds)
-            DispatchQueue.global(qos: .utility).async { AppLog.log(line) }
+            if let watch = pasteInfo?.readWatch {
+                // The line waits for the clipboard decision (≤ 3 s) so it can say when the app
+                // took the text ("read=…") — the one thing that tells a missed ⌘V from a slow app.
+                Task.detached(priority: .utility) { let tail = await watch.value; AppLog.log(line + " " + tail) }
+            } else {
+                DispatchQueue.global(qos: .utility).async { AppLog.log(line) }
+            }
             PasteLog.shared.last = r
             return r
         }
@@ -148,8 +154,15 @@ enum TextInserter {
         }
         var verified: Bool?
         if verify, let el = target?.element {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            if let after = valueOf(el) { verified = after != before && after.contains(text.trimmingCharacters(in: .whitespaces)) }
+            // 0.8.3: look for up to 1.5 s (was one look at 250 ms, too early on a busy Mac).
+            let want = text.trimmingCharacters(in: .whitespaces)
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if let after = valueOf(el) {
+                    verified = after != before && after.contains(want)
+                    if verified == true { break }
+                }
+            }
         }
         return report(.pasted, viaPid ? "pasted (⌘V sent to the app's process)" : "pasted (⌘V to the front app)",
                       logMethod: viaPid ? "cmdV-pid" : "cmdV-hid", verified: verified)
@@ -182,7 +195,13 @@ enum TextInserter {
         var outcome: Outcome
         var modifierWaitMs: Int?
         var restoreMs: Int?
+        /// 0.8.3: finishes when the clipboard decision is made; its value is the log tail
+        /// ("read=812ms", "read=none kept=dictation", …).
+        var readWatch: Task<String, Never>? = nil
     }
+
+    /// Longest Scribe waits for the app to take the pasted text before deciding (0.8.3).
+    nonisolated static let restoreMaxSeconds: Double = 3
 
     /// Modifier keys a real person can still be holding (⌘ ⌥ ⌃ ⇧ fn). Pure, unit-tested.
     nonisolated static func modifiersHeld(_ flags: CGEventFlags) -> Bool {
@@ -218,7 +237,17 @@ enum TextInserter {
                       bundleID: String? = nil) async -> PasteInfo {
         let pb = NSPasteboard.general
         let saved = snapshot(pb)
-        guard write(text, to: pb) else { return PasteInfo(outcome: .copiedOnly) }
+        // 0.8.3: with "restore my clipboard" on, the text is PROMISED (PasteProvider) so Scribe
+        // knows when the app actually reads it. The old clipboard came back on a fixed timer, and
+        // a slow app (Chrome on a busy Mac, run 47116399989) read AFTER it → pasted the old
+        // clipboard instead of the dictation.
+        var provider: PasteProvider?
+        func put() -> Bool {
+            if restoreClipboard, let p = writePromised(text, to: pb) { provider = p; return true }
+            provider = nil
+            return write(text, to: pb)
+        }
+        guard put() else { return PasteInfo(outcome: .copiedOnly) }
         let ourChange = pb.changeCount
 
         guard Permissions.accessibilityGranted else { return PasteInfo(outcome: .copiedOnly) }
@@ -233,27 +262,57 @@ enum TextInserter {
         }
         let waited = Int(Date().timeIntervalSince(waitStart) * 1000)
         try? await Task.sleep(nanoseconds: 30_000_000)
-        // Still ours? (A clipboard manager or another app may have written in between.)
-        if pb.changeCount != ourChange || pb.string(forType: .string) != text {
-            guard write(text, to: pb) else { return PasteInfo(outcome: .copiedOnly, modifierWaitMs: waited) }
+        // Still ours? (A clipboard manager or another app may have written in between.) Only the
+        // change count is checked: reading our own promised text would count as the app's read.
+        if pb.changeCount != ourChange {
+            guard put() else { return PasteInfo(outcome: .copiedOnly, modifierWaitMs: waited) }
         }
         let pastedChange = pb.changeCount
         await pressCommandV(pid: pid)
 
         var restoreMs: Int?
+        var watch: Task<String, Never>?
         if restoreClipboard {
             let restore = saved
             let delay = restoreDelayMs(bundleID: bundleID)
             restoreMs = delay
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
-                if pb.changeCount == pastedChange {
-                    pb.clearContents()
-                    if !restore.isEmpty { pb.writeObjects(restore) }
+            let pressed = Date()
+            if let provider {
+                // Old clipboard back after `delay` if the app has read the text by then, else as
+                // soon as it does (+150 ms to finish its paste). Nobody read it in 3 s → the ⌘V
+                // never arrived: the dictation stays on the clipboard so ⌘V by hand still works.
+                watch = Task { @MainActor () -> String in
+                    try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+                    while provider.firstRead == nil, pb.changeCount == pastedChange,
+                          Date().timeIntervalSince(pressed) < Self.restoreMaxSeconds {
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    let readMs = provider.firstRead.map { max(0, Int($0.timeIntervalSince(pressed) * 1000)) }
+                    guard pb.changeCount == pastedChange else {
+                        return readMs.map { "read=\($0)ms clipboard=changed" } ?? "read=none clipboard=changed"
+                    }
+                    guard let readMs else {
+                        _ = Self.write(text, to: pb, transient: false)
+                        return "read=none kept=dictation"
+                    }
+                    if readMs > delay - 150 { try? await Task.sleep(nanoseconds: 150_000_000) }
+                    if pb.changeCount == pastedChange {
+                        pb.clearContents()
+                        if !restore.isEmpty { pb.writeObjects(restore) }
+                    }
+                    return "read=\(readMs)ms"
+                }
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+                    if pb.changeCount == pastedChange {
+                        pb.clearContents()
+                        if !restore.isEmpty { pb.writeObjects(restore) }
+                    }
                 }
             }
         }
-        return PasteInfo(outcome: .pasted, modifierWaitMs: waited, restoreMs: restoreMs)
+        return PasteInfo(outcome: .pasted, modifierWaitMs: waited, restoreMs: restoreMs, readWatch: watch)
     }
 
     /// Copy every item, every format (text, images, files…) so it can be put back.
@@ -281,6 +340,22 @@ enum TextInserter {
         }
         pb.writeObjects([item])
         return pb.changeCount != before && pb.string(forType: .string) == text
+    }
+
+    /// 0.8.3: put `text` on the pasteboard as a promise: the data is handed over (PasteProvider)
+    /// the moment another app reads it, which is how Scribe knows the paste really happened.
+    /// Same marker types as `write(…, transient: true)`. nil = couldn't (caller writes plainly).
+    static func writePromised(_ text: String, to pb: NSPasteboard) -> PasteProvider? {
+        let before = pb.changeCount
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        let provider = PasteProvider(text: text)
+        guard item.setDataProvider(provider, forTypes: [.string]) else { return nil }
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+        guard pb.writeObjects([item]), pb.changeCount != before,
+              pb.types?.contains(.string) == true else { return nil }
+        return provider
     }
 
     // MARK: Accessibility (direct)
@@ -339,4 +414,19 @@ enum TextInserter {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
     }
+}
+
+/// 0.8.3: hands the dictated text to the app that pastes it, and notes when that happened.
+/// AppKit calls it on the main thread when another app (or a clipboard manager) reads the text.
+final class PasteProvider: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+    let text: String
+    private(set) var firstRead: Date?
+    init(text: String) { self.text = text }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if firstRead == nil { firstRead = Date() }
+        item.setString(text, forType: type)
+    }
+
+    func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {}
 }
