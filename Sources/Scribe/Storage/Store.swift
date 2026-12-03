@@ -69,6 +69,7 @@ final class Store: ObservableObject {
     // MARK: - Saving / loading
 
     private func load() {
+        Self.flushSaves()            // 0.8.4: a save still being written lands before we read
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         if let d = try? Data(contentsOf: meetingsURL), let m = try? dec.decode([Meeting].self, from: d) {
@@ -85,14 +86,31 @@ final class Store: ObservableObject {
         loadProfile()
     }
 
+    /// 0.8.4: saving no longer blocks the window. The three lists are copied (cheap: Swift arrays
+    /// are copy-on-write) and turned into JSON + written on a background queue, one save at a
+    /// time, in order. If several saves pile up, only the newest is written (it has everything).
+    /// Before, every dictation re-wrote every meeting and voice as pretty-printed JSON on the
+    /// main thread. Quitting waits for the last save (flushSaves, AppDelegate).
     func save() {
-        let enc = JSONEncoder()
-        enc.dateEncodingStrategy = .iso8601
-        enc.outputFormatting = [.prettyPrinted]
-        try? enc.encode(meetings).write(to: meetingsURL, options: .atomic)
-        try? enc.encode(people).write(to: voicesURL, options: .atomic)
-        try? enc.encode(dictations).write(to: dictationsURL, options: .atomic)
+        let m = meetings, p = people, d = dictations
+        let urls = (meetingsURL, voicesURL, dictationsURL)
+        let serial = saveSerial
+        let ticket = serial.next()
+        Self.saveQueue.async {
+            guard serial.isLatest(ticket) else { return }
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            try? enc.encode(m).write(to: urls.0, options: .atomic)
+            try? enc.encode(p).write(to: urls.1, options: .atomic)
+            try? enc.encode(d).write(to: urls.2, options: .atomic)
+        }
     }
+
+    nonisolated static let saveQueue = DispatchQueue(label: "com.blackhawk12222.Scribe.save", qos: .utility)
+    private let saveSerial = SaveSerial()
+
+    /// Wait until every queued save is on disk (app quit, reloading a library).
+    nonisolated static func flushSaves() { saveQueue.sync {} }
 
     // MARK: - Models
 
@@ -206,6 +224,11 @@ final class Store: ObservableObject {
                 self.meetingModelsReady = true
                 // Process anything recorded while models were loading.
                 for m in self.meetings where m.status == .recorded { await self.process(m.id) }
+                // 0.8.4: a meeting whose transcript was saved but whose notes weren't (Scribe quit
+                // or crashed in between) gets its notes now.
+                for m in self.meetings where m.status == .done && m.notes == nil && !m.utterances.isEmpty {
+                    await self.makeNotes(m.id)
+                }
                 return true
             } catch {
                 self.meetingPrepError = error.localizedDescription
@@ -260,16 +283,29 @@ final class Store: ObservableObject {
         guard let i = index(of: id) else { return }
         meetings[i].status = .processing
         meetings[i].errorMessage = nil
+        // 0.8.4: one meeting at a time (a second Stop waits its turn instead of running two
+        // speaker searches at once, which doubled memory and slowed both).
+        await acquireProcessing(id)
+        await processNow(id)
+        releaseProcessing()
+        if meetings.first(where: { $0.id == id })?.status == .done { await makeNotes(id) }
+    }
+
+    private func processNow(_ id: UUID) async {
+        guard let i = index(of: id) else { return }
+        meetings[i].status = .processing
         progressText[id] = "Transcribing and finding speakers…"
         let url = audioURL(for: meetings[i])
         let setting = DiarizerSetting(speakers: meetings[i].speakerCount)
         do {
             let started = Date()
-            let samples = try SpeechEngine.loadSamples(url)
+            // 0.8.4: reading + resampling the recording happens off the main thread (an hour of
+            // audio used to freeze the window for seconds right after Stop).
+            let samples = try await Self.loadSamplesInBackground(url)
             // 0.8: the call track kept next to the meeting (Recorder) → room and call split.
             let callURL = CallSplit.sidecarURL(for: url)
             var call: [Float]? = nil
-            if FileManager.default.fileExists(atPath: callURL.path) { call = try? SpeechEngine.loadSamples(callURL) }
+            if FileManager.default.fileExists(atPath: callURL.path) { call = try? await Self.loadSamplesInBackground(callURL) }
             let out = try await SpeechEngine.shared.process(samples: samples, callSamples: call, setting: setting) { line in
                 Task { @MainActor in self.progressText[id] = line }
             }
@@ -290,7 +326,27 @@ final class Store: ObservableObject {
         }
         progressText[id] = nil
         save()
-        if meetings.first(where: { $0.id == id })?.status == .done { await makeNotes(id) }
+    }
+
+    /// 16 kHz mono floats from a recording, decoded on a background thread.
+    nonisolated static func loadSamplesInBackground(_ url: URL) async throws -> [Float] {
+        try await Task.detached(priority: .userInitiated) { try SpeechEngine.loadSamples(url) }.value
+    }
+
+    // MARK: One meeting at a time
+
+    private var processingBusy = false
+    private var processingWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireProcessing(_ id: UUID) async {
+        guard processingBusy else { processingBusy = true; return }
+        progressText[id] = "Waiting for the meeting before it…"
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in processingWaiters.append(c) }
+    }
+
+    /// Hands the turn straight to the next waiting meeting (busy stays true), or frees it.
+    private func releaseProcessing() {
+        if processingWaiters.isEmpty { processingBusy = false } else { processingWaiters.removeFirst().resume() }
     }
 
     // MARK: - Notes
@@ -387,14 +443,18 @@ final class Store: ObservableObject {
         guard let words = meetings[i].words else { await process(id); return }
         meetings[i].status = .processing
         progressText[id] = "Re-grouping speakers…"
+        await acquireProcessing(id)
+        defer { releaseProcessing() }
+        progressText[id] = "Re-grouping speakers…"
         do {
+            guard let i = index(of: id) else { return }
             let url = audioURL(for: meetings[i])
-            let samples = try SpeechEngine.loadSamples(url)
+            let samples = try await Self.loadSamplesInBackground(url)
             let setting = DiarizerSetting(speakers: count)
             // 0.8: a meeting with a call track keeps room and call voices apart here too.
             let callURL = CallSplit.sidecarURL(for: url)
             var call: [Float]? = nil
-            if FileManager.default.fileExists(atPath: callURL.path) { call = try? SpeechEngine.loadSamples(callURL) }
+            if FileManager.default.fileExists(atPath: callURL.path) { call = try? await Self.loadSamplesInBackground(callURL) }
             let d: SpeechEngine.Diarized
             if let call, CallSplit.hasSpeech(call) {
                 d = try await SpeechEngine.shared.diarizeRoomAndCall(samples: samples, call: call, setting: setting)
@@ -547,4 +607,12 @@ final class Store: ObservableObject {
         let n = key.replacingOccurrences(of: "S", with: "")
         return "Speaker \(n)"
     }
+}
+
+/// 0.8.4: numbers each save so a queued older save can skip itself when a newer one is waiting.
+final class SaveSerial: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = 0
+    func next() -> Int { lock.lock(); defer { lock.unlock() }; latest += 1; return latest }
+    func isLatest(_ n: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return n == latest }
 }
