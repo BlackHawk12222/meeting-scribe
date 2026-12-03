@@ -357,7 +357,18 @@ enum SelfTest083 {
             // miss is recorded, not counted; if a typed key lands but ⌘V didn't, it counts.
             let typed = await typedKeyReaches()
             box.out["textedit_typed_key_check"] = typed
-            if typed == "landed" { box.fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
+            if typed == "landed" {
+                // 0.8.5: the typed-key check proves TextEdit takes keys NOW; the first ⌘V can come
+                // before the new window does (run 47132378829: miss, then the typed key landed).
+                // One more real ⌘V; it counts if that misses too. Both results are kept.
+                let again = await TypingTest.run()
+                box.out["textedit_cmdV_retry"] = ["ok": again.ok, "method": again.report?.method ?? "none", "message": again.message]
+                if !again.ok || again.report?.outcome != .pasted {
+                    box.fail.append("apps: TextEdit ⌘V didn't land, twice (\(te.message) / \(again.message))")
+                } else {
+                    log("v083 apps: TextEdit ⌘V landed on the retry (first try came before the window took keys)")
+                }
+            }
             else { log("v083 apps: TextEdit ⌘V miss not counted (runner: a typed key \(typed) too)") }
         }
         defaults.set(true, forKey: "directInsert")
