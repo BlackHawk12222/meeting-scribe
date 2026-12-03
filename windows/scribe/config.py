@@ -120,7 +120,11 @@ class Settings:
     meeting_keep_audio: bool = True
     consent_hidden: bool = False
     check_updates: bool = True
+    auto_install_updates: bool = True  # terminal install: install a found update by itself (never mid-recording)
+    keep_listening_lid_closed: bool = True  # lid close = do nothing while Scribe runs (restored on quit)
     threads: int = 0  # 0 = automatic
+    profile_name: str = ""  # Profile page; stored only in config.json on this PC
+    member_since: float = 0.0
     extra: dict = field(default_factory=dict)
 
     @property

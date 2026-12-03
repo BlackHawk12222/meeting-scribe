@@ -8,11 +8,12 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPus
                                QToolButton, QVBoxLayout, QWidget)
 
 from ..config import resource_path
-from .pages import CreditsPage, DictionaryPage, HistoryPage, HomePage, MeetingsPage, SettingsPage
+from .pages import CreditsPage, DictionaryPage, HistoryPage, HomePage, MeetingsPage, ProfilePage, SettingsPage
 from .theme import T, stylesheet
 from .widgets import label, make_icon
 
 NAV = [("home", "Home"), ("history", "History"), ("meetings", "Meetings"), ("dictionary", "Dictionary")]
+BOTTOM_NAV = [("profile", "Profile"), ("settings", "Settings")]
 
 
 def record_icon(color: str) -> QIcon:
@@ -59,7 +60,8 @@ class MainWindow(QMainWindow):
         for key, name in NAV:
             rv.addWidget(self._rail_button(key, name))
         rv.addStretch(1)
-        rv.addWidget(self._rail_button("settings", "Settings"))
+        for key, name in BOTTOM_NAV:
+            rv.addWidget(self._rail_button(key, name))
         h.addWidget(self.rail)
         # content
         col = QWidget()
@@ -69,23 +71,35 @@ class MainWindow(QMainWindow):
         cv.setSpacing(0)
         top = QWidget()
         top.setObjectName("TopBar")
-        top.setFixedHeight(52)
+        top.setFixedHeight(60)
         th = QHBoxLayout(top)
-        th.setContentsMargins(24, 0, 16, 0)
+        th.setContentsMargins(28, 0, 20, 0)
         th.setSpacing(10)
         self.title = label("Home", "TopTitle")
         th.addWidget(self.title)
         th.addStretch(1)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search  (Ctrl+K)")
-        self.search.setFixedWidth(210)
+        self.search.setPlaceholderText("Search")
+        self.search.setFixedWidth(240)
+        self.search.setFixedHeight(32)
+        self._search_icon = self.search.addAction(make_icon("search", T["text3"], 16), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_hint = label("Ctrl K", "SearchHint", )
+        self.search_hint.setParent(self.search)
+        self.search_hint.adjustSize()
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search)
         self.search.setAccessibleName("Search dictations and meetings")
+        self.update_pill = QPushButton("Update ready")
+        self.update_pill.setObjectName("UpdatePill")
+        self.update_pill.setFixedHeight(32)
+        self.update_pill.setToolTip("A new version of Scribe is ready. Click to restart and update.")
+        self.update_pill.clicked.connect(lambda: self.app.restart_to_update())
+        self.update_pill.hide()
+        th.addWidget(self.update_pill)
         th.addWidget(self.search)
         self.record = QPushButton("Record")
         self.record.setObjectName("Record")
-        self.record.setFixedHeight(28)
+        self.record.setFixedHeight(32)
         self.record.setIconSize(QSize(12, 12))
         self.record.clicked.connect(self._record_clicked)
         th.addWidget(self.record)
@@ -94,6 +108,7 @@ class MainWindow(QMainWindow):
         self.pages = {
             "home": HomePage(app), "history": HistoryPage(app), "meetings": MeetingsPage(app),
             "dictionary": DictionaryPage(app), "settings": SettingsPage(app), "credits": CreditsPage(app),
+            "profile": ProfilePage(app),
         }
         for p in self.pages.values():
             self.stack.addWidget(p)
@@ -117,8 +132,21 @@ class MainWindow(QMainWindow):
         self.rail_buttons[key] = b
         return b
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_hint()
+
+    def _place_hint(self):
+        h = self.search_hint
+        h.adjustSize()
+        h.move(self.search.width() - h.width() - 8, (self.search.height() - h.height()) // 2)
+        h.setVisible(not self.search.text())
+
     def apply_theme(self):
         self.setStyleSheet(stylesheet())
+        self.search.removeAction(self._search_icon)
+        self._search_icon = self.search.addAction(make_icon("search", T["text3"], 16), QLineEdit.ActionPosition.LeadingPosition)
+        self._place_hint()
         for key, b in self.rail_buttons.items():
             b.setIcon(make_icon(key, T["text"] if key == self.current else T["text2"], 20))
         self.record.setIcon(record_icon(T["live"]))
@@ -147,6 +175,7 @@ class MainWindow(QMainWindow):
         self.pages[self.current].refresh()
 
     def _search(self, text):
+        self._place_hint()
         if self.current not in ("history", "meetings"):
             if not text:
                 return
@@ -159,6 +188,10 @@ class MainWindow(QMainWindow):
         elif self.app.meeting_state == "idle":
             self.app.start_meeting()
         self.go("meetings")
+
+    def show_update_ready(self, version: str):
+        self.update_pill.setText(f"Update ready · {version}")
+        self.update_pill.show()
 
     def set_recording(self, recording: bool):
         self.record.setText("Stop" if recording else "Record")

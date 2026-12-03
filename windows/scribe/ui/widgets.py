@@ -6,7 +6,7 @@ import datetime as dt
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .theme import APP_COLORS, FONT, NUMBER_FONTS, POSTER, R_TILE, SPEAKER_COLORS, T
@@ -80,6 +80,16 @@ def _draw_icon(p: QPainter, name: str, s: float) -> None:
         p.drawLine(P(15, 5), P(5, 15))
     elif name == "people":
         _draw_icon(p, "meetings", s)
+    elif name == "profile":
+        p.drawEllipse(QRectF(P(6.5, 3), P(13.5, 10)))
+        p.drawArc(QRectF(P(3.5, 12), P(16.5, 25)), 20 * 16, 140 * 16)
+    elif name == "mic":
+        p.drawRoundedRect(QRectF(P(7.5, 2.5), P(12.5, 12)), 2.5 * s / 20, 2.5 * s / 20)
+        p.drawArc(QRectF(P(4.5, 6), P(15.5, 14.5)), 180 * 16, 180 * 16)
+        p.drawLine(P(10, 14.5), P(10, 17.5))
+    elif name == "lid":
+        p.drawRoundedRect(QRectF(P(4, 4), P(16, 12)), 1.5, 1.5)
+        p.drawLine(P(2, 15), P(18, 15))
     elif name == "plus":
         p.drawLine(P(10, 4), P(10, 16))
         p.drawLine(P(4, 10), P(16, 10))
@@ -109,6 +119,20 @@ def make_icon(name: str, color: str | None = None, size: int = 20, width: float 
     _draw_icon(p, name, size)
     p.end()
     pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
+
+
+def dot_icon(color: str, d: int = 8) -> QIcon:
+    """A small rounded square in an app's color (filter chips)."""
+    pm = QPixmap(d * 2, d * 2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(0, 0, d * 2, d * 2), 4, 4)
+    p.end()
+    pm.setDevicePixelRatio(2)
     return QIcon(pm)
 
 
@@ -145,14 +169,16 @@ def section(title: str) -> QLabel:
 
 
 class Card(QFrame):
-    def __init__(self, title: str | None = None, padding: int = 16, spacing: int = 10):
+    def __init__(self, title: str | None = None, padding: int = 20, spacing: int = 12):
         super().__init__()
         self.setObjectName("Card")
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(padding, padding - 2, padding, padding)
         self.lay.setSpacing(spacing)
         if title:
-            self.lay.addWidget(section(title))
+            t = label(title, "CardTitle")
+            self.lay.addWidget(t)
+            self.title_label = t
 
     def add(self, w):
         if isinstance(w, QWidget):
@@ -211,65 +237,78 @@ class PosterTile(QWidget):
         self.update()
 
     def paintEvent(self, _e):
+        # Poster A: caption top left, little chart top right, a huge heavy number, detail at the bottom.
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         p.setPen(QPen(QColor("#2E2E32"), 1) if (self.color == POSTER["black"] and T.dark) else Qt.PenStyle.NoPen)
         p.setBrush(QColor(self.color))
         p.drawRoundedRect(r, R_TILE, R_TILE)
         white = QColor("#FFFFFF")
-        soft = QColor(255, 255, 255, 200)
-        pad = 18
-        p.setPen(soft)
+        soft = QColor(255, 255, 255, 215)
+        big = self.height() >= 140
+        pad = 20 if big else 16
         f = QFont(FONT)
-        f.setPixelSize(13)
-        f.setWeight(QFont.Weight.DemiBold)
-        p.setFont(f)
-        p.drawText(QRectF(pad, 14, r.width() - 2 * pad, 20), Qt.AlignmentFlag.AlignLeft, self.caption)
-        big = self.height() >= 160
-        nf = QFont()
-        nf.setFamilies(NUMBER_FONTS)
-        nf.setPixelSize(64 if big else 44)
-        nf.setWeight(QFont.Weight.Bold)
-        nf.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 96)
-        p.setFont(nf)
-        p.setPen(white)
-        num_h = 74 if big else 52
-        p.drawText(QRectF(pad, 34, r.width() - 2 * pad, num_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.number)
-        p.setPen(soft)
-        p.setFont(f)
+        f.setPixelSize(15 if big else 13)
         f.setWeight(QFont.Weight.Normal)
         p.setFont(f)
-        p.drawText(QRectF(pad, r.height() - 30, r.width() * 0.6, 20), Qt.AlignmentFlag.AlignLeft, self.detail)
-        # little chart, bottom right
-        cw, ch = min(140, r.width() * 0.42), 46 if big else 30
-        x0, y0 = r.width() - pad - cw, r.height() - pad - ch
+        p.setPen(soft)
+        cw, ch = (min(120, r.width() * 0.34), 40) if big else (min(90, r.width() * 0.3), 26)
+        x0, y0 = r.width() - pad - cw, pad
+        cap_w = r.width() - 2 * pad - (cw + 12 if self.kind != "none" and self.values else 0)
+        p.drawText(QRectF(pad, pad - 2, cap_w, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(f).elidedText(self.caption, Qt.TextElideMode.ElideRight, int(cap_w)))
+        nf = QFont()
+        nf.setFamilies(NUMBER_FONTS)
+        nf.setWeight(QFont.Weight.ExtraBold)
+        nf.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 100)
+        px = (76 if self.height() >= 170 else 56) if big else 44
+        avail = r.width() - 2 * pad
+        nf.setPixelSize(px)
+        while px > 28 and QFontMetrics(nf).horizontalAdvance(self.number) > avail:  # long text ("Chrome") shrinks
+            px -= 4
+            nf.setPixelSize(px)
+        p.setFont(nf)
+        p.setPen(white)
+        num_top = (48 if self.height() >= 170 else 40) if big else 34
+        num_h = (r.height() - pad - 26 - num_top) if big else 52
+        p.drawText(QRectF(pad - 2, num_top, avail + 2, num_h), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   self.number)
+        f.setPixelSize(14 if big else 12)
+        p.setFont(f)
+        p.setPen(soft)
+        p.drawText(QRectF(pad, r.height() - pad - 20, avail, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(f).elidedText(self.detail, Qt.TextElideMode.ElideRight, int(avail)))
+        # little chart, top right
         if self.kind == "bars" and self.values:
             mx = max(max(self.values), 1)
             n = len(self.values)
-            bw = cw / n * 0.6
+            step = cw / n
+            bw = max(4.0, step * 0.55)
             for i, v in enumerate(self.values):
-                h = max(3, ch * v / mx)
-                x = x0 + i * cw / n
+                h = max(4, ch * v / mx)
+                x = x0 + i * step
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 235 if v else 90))
-                p.drawRoundedRect(QRectF(x, y0 + ch - h, bw, h), 2, 2)
+                p.setBrush(QColor(255, 255, 255, 240 if i == n - 1 or v >= mx else 120 if v else 70))
+                p.drawRoundedRect(QRectF(x, y0 + ch - h, bw, h), 1.5, 1.5)
         elif self.kind == "dots" and self.values:
             n = len(self.values)
-            d = min(16, cw / n * 0.7)
+            d = min(14.0, cw / n * 0.72)
+            step = cw / n
             for i, on in enumerate(self.values):
-                x = x0 + i * cw / n
-                p.setPen(QPen(QColor(255, 255, 255, 200), 1.4))
-                p.setBrush(QColor("#FFFFFF") if on else Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QRectF(x, y0 + ch - d, d, d))
+                x = x0 + i * step
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 245) if on else QColor(255, 255, 255, 70))
+                p.drawRoundedRect(QRectF(x, y0 + 4, d, d), 3, 3)
         elif self.kind == "ring" and self.values:
             frac = max(0.0, min(1.0, self.values[0]))
-            d = ch + 6
-            rr = QRectF(r.width() - pad - d, r.height() - pad - d, d, d)
-            p.setPen(QPen(QColor(255, 255, 255, 80), 5))
+            d = ch + (8 if big else 4)
+            rr = QRectF(r.width() - pad - d + 2, y0 - 2, d - 4, d - 4)
+            p.setPen(QPen(QColor(255, 255, 255, 70), 5 if big else 4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(rr)
-            pen = QPen(QColor("#FFFFFF"), 5)
+            pen = QPen(QColor("#FFFFFF"), 5 if big else 4)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawArc(rr, 90 * 16, int(-360 * 16 * frac))

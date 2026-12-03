@@ -36,10 +36,10 @@ include-package-data = false
 version = {attr = "scribe.__version__"}
 
 [tool.setuptools.package-data]
-scribe = ["data/words.txt.gz", "data/Scribe.ico"]
+scribe = ["data/words.txt.gz", "data/Scribe.ico", "data/fonts/*.ttf"]
 
 # Not Python packages: installed to <venv>/share/scribe-win (scribe.config.resource_path looks there).
 [tool.setuptools.data-files]
 "share/scribe-win" = ["NOTICE.txt", "README.txt"]
-"share/scribe-win/licenses" = ["licenses/Apache-2.0.txt", "licenses/CC-BY-4.0.txt", "licenses/GPL-3.0.txt", "licenses/LGPL-3.0.txt", "licenses/PSF-Python.txt", "licenses/Unlicense-english-words.txt", "licenses/cffi-MIT.txt", "licenses/licenses.json", "licenses/numpy-BSD.txt", "licenses/onnxruntime-MIT.txt", "licenses/portaudio-MIT.txt", "licenses/pyannote-segmentation-MIT.txt", "licenses/pycparser-BSD.txt", "licenses/soundcard-BSD.txt", "licenses/sounddevice-MIT.txt"]
+"share/scribe-win/licenses" = ["licenses/Apache-2.0.txt", "licenses/CC-BY-4.0.txt", "licenses/GPL-3.0.txt", "licenses/Inter-OFL.txt", "licenses/LGPL-3.0.txt", "licenses/PSF-Python.txt", "licenses/Unlicense-english-words.txt", "licenses/cffi-MIT.txt", "licenses/licenses.json", "licenses/numpy-BSD.txt", "licenses/onnxruntime-MIT.txt", "licenses/portaudio-MIT.txt", "licenses/pyannote-segmentation-MIT.txt", "licenses/pycparser-BSD.txt", "licenses/soundcard-BSD.txt", "licenses/sounddevice-MIT.txt"]
 "share/scribe-win/brand" = ["brand/rail-logo-dark@2x.png", "brand/rail-logo-light@2x.png"]

@@ -35,6 +35,7 @@ class _TrackWriter:
         self._w.setframerate(SR)
         self._lock = threading.Lock()
         self.level = 0.0
+        self.last = time.monotonic()  # when the source last delivered audio (a mic turned off sends nothing)
 
     def add(self, block: np.ndarray, sr: int, now: float | None = None) -> None:
         a = resample(block, sr, SR)
@@ -48,6 +49,7 @@ class _TrackWriter:
             self._w.writeframes((np.clip(a, -1, 1) * 32767).astype(np.int16).tobytes())
             self.written += a.size
         self.level = float(min(1.0, np.sqrt(np.mean(a * a)) * 8)) if a.size else 0.0
+        self.last = now
 
     def close(self) -> None:
         with self._lock:

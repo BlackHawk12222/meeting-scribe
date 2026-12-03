@@ -131,6 +131,14 @@
    "title": "Fonts and design",
    "items": [
     {
+     "name": "Inter",
+     "version": "4.1 (Regular, Medium, SemiBold, Bold; Inter Display ExtraBold)",
+     "license": "SIL Open Font License 1.1",
+     "url": "https://github.com/rsms/inter",
+     "file": "Inter-OFL.txt",
+     "note": "The app's typeface. Bundled unmodified."
+    },
+    {
      "name": "Segoe UI",
      "license": "Windows system font",
      "note": "Used from Windows; not bundled."

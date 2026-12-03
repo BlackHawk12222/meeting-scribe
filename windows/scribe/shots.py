@@ -90,13 +90,16 @@ def take_screenshots(qapp, out: Path, meeting_json: str | None) -> int:
     for theme in ("light", "dark"):
         ctl.settings.theme = theme
         ctl.apply_theme_setting()
-        for page in ("home", "history", "meetings", "dictionary", "settings", "credits"):
+        shots = [("home", None), ("history", None), ("meetings", None), ("dictionary", None), ("profile", None)]
+        shots += [("settings", sec) for sec in w.pages["settings"].SECTIONS] + [("credits", None)]
+        for page, sec in shots:
             w.go(page)
-            if page == "settings":
-                w.pages["settings"].open("Dictation")
+            if sec:
+                w.pages["settings"].open(sec)
             t0 = time.time()
-            _pump(qapp, 1200)
-            name = out / f"{page}-{theme}.png"
+            _pump(qapp, 900)
+            tag = page + ("-" + sec.lower().replace(" ", "-") if sec else "")
+            name = out / f"{tag}-{theme}.png"
             w.grab().save(str(name))
             log.info("screenshot %s (%.1fs)", name.name, time.time() - t0)
             saved.append(name.name)

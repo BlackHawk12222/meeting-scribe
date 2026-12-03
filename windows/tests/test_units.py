@@ -411,6 +411,87 @@ def no_sherpa_onnx_anywhere():
         assert "import sherpa_onnx" not in f.read_text(encoding="utf-8"), f
 
 
+# ---- 0.3.0: lid action, over-the-air updates ------------------------------------------------
+
+
+class FakePowercfg:
+    """powercfg with a real plan in memory (labels like English Windows output)."""
+
+    def __init__(self, ac=1, dc=1, refuse=False):
+        self.v = {"ac": ac, "dc": dc}
+        self.refuse = refuse
+        self.calls = []
+
+    def __call__(self, args):
+        self.calls.append(args)
+        g = "381b4222-f694-41f0-9685-ff5bb260df2e"
+        if args[0] == "/getactivescheme":
+            return 0, f"Power Scheme GUID: {g}  (Balanced)"
+        if args[0] == "/query":
+            return 0, ("Power Setting GUID: 5ca83367-6e45-459f-a27b-476b1d01c936  (Lid close action)\n"
+                       "  Possible Setting Index: 000\n  Possible Setting Friendly Name: Do nothing\n"
+                       f"Current AC Power Setting Index: 0x{self.v['ac']:08x}\n"
+                       f"Current DC Power Setting Index: 0x{self.v['dc']:08x}\n")
+        if args[0] in ("/setacvalueindex", "/setdcvalueindex"):
+            if self.refuse:
+                return 1, "Access denied."
+            self.v["ac" if "ac" in args[0] else "dc"] = int(args[-1])
+            return 0, ""
+        if args[0] == "/setactive":
+            return (1, "Access denied.") if self.refuse else (0, "")
+        return 1, "?"
+
+
+@case
+def lid_action_save_set_restore():
+    from scribe.power import LidAction, parse_query
+
+    assert parse_query("x: 0x00000002\ny: 0x00000003\n") == (2, 3)
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "lid-original.json"
+        pc = FakePowercfg(ac=1, dc=2)
+        la = LidAction(f, pc)
+        assert la.apply() and pc.v == {"ac": 0, "dc": 0}
+        assert json.loads(f.read_text())["ac"] == 1 and json.loads(f.read_text())["dc"] == 2
+        assert la.apply() and json.loads(f.read_text())["dc"] == 2  # a second apply keeps the real originals
+        # "crash": a new launch with the setting on keeps the saved originals; with it off, restores
+        la2 = LidAction(f, pc)
+        assert la2.at_launch(True) and f.exists()
+        assert la2.at_launch(False) and not f.exists() and pc.v == {"ac": 1, "dc": 2}
+        assert la2.restore()  # nothing saved: fine
+
+
+@case
+def lid_action_refused_keeps_going():
+    from scribe.power import LidAction
+
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "lid-original.json"
+        pc = FakePowercfg(refuse=True)
+        la = LidAction(f, pc)
+        assert la.apply() is False and la.message and pc.v == {"ac": 1, "dc": 1}
+
+
+@case
+def ota_version_compare_and_feed():
+    from scribe import ota
+
+    assert ota.newer("0.10.0", "0.9.3") and not ota.newer("0.3.0", "0.3.0") and not ota.newer("0.2.9", "0.3.0")
+    assert ota.newer("1.0", "0.99.99")
+    with tempfile.TemporaryDirectory() as d:
+        feed = Path(d) / "feed.json"
+        feed.write_text(json.dumps({"version": "9.9.9", "zip": "file:///x.zip"}))
+        os.environ[ota.FEED_ENV] = str(feed)
+        try:
+            u = ota.check("0.3.0")
+            assert u and u.version == "9.9.9" and u.zip == "file:///x.zip"
+            feed.write_text(json.dumps({"version": "0.3.0", "zip": "file:///x.zip"}))
+            assert ota.check("0.3.0") is None
+        finally:
+            del os.environ[ota.FEED_ENV]
+    assert not ota.is_terminal_install() or "site-packages" in ota.__file__
+
+
 def main() -> int:
     ok = all(r[1] for r in RESULTS)
     for name, passed, tb in RESULTS:

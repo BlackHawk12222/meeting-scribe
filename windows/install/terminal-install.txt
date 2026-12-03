@@ -3,13 +3,19 @@ Scribe for Windows: install from the terminal (free, no admin, no Scribe.exe)
 How: open PowerShell (Start > type "PowerShell" > open it; not "as administrator"), copy ONE block
 below from "& {" to the last "}", paste it into the PowerShell window and press Enter.
 
-What it does: installs Python 3.12 from python.org just for your account if you don't have it
-(python.org's signed installer, checked before it runs; without the
+What INSTALL does: first it removes every older Scribe install for your account (the old Scribe Setup.exe /
+Scribe.exe install with its Start menu and desktop shortcuts and startup entry, an older terminal install,
+and a Scribe app package installed outside the Microsoft Store). Your history, meetings, dictionary, voice
+names, settings and the downloaded speech models are KEPT. Then it installs Python 3.12 from python.org just
+for your account if you don't have it (python.org's signed installer, checked before it runs; without the
 all-users "py" launcher, which would need admin), makes a private Python environment in
 %LOCALAPPDATA%\Scribe\venv, installs Scribe and its pinned parts from GitHub (branch "windows"),
 downloads the two small speaker models, adds Start menu > Scribe (it runs the signed python.org
 pythonw.exe with "-m scribe_win"), then starts Scribe. On first start Scribe downloads its speech
-model (about 600 MB). No .exe from Scribe and no script file is involved.
+model (about 600 MB) unless it is already there. No .exe from Scribe and no script file is involved.
+
+From now on Scribe updates itself: it checks GitHub at start and every few hours, and installs a new
+version by itself (Settings > Updates; never while you dictate or record). The UPDATE block below still works.
 
 ==== INSTALL ====
 & {
@@ -17,6 +23,41 @@ $ProgressPreference = 'SilentlyContinue'
 $src = 'https://github.com/BlackHawk12222/meeting-scribe/archive/refs/heads/windows.zip'
 if ($env:SCRIBE_SRC) { $src = $env:SCRIBE_SRC }
 $dir = "$env:LOCALAPPDATA\Scribe"; $venv = "$dir\venv"; $vpy = "$venv\Scripts\python.exe"
+$sm = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+Write-Host 'Removing older Scribe installs for this account (your history, meetings, dictionary and models stay)...'
+Get-Process -Name Scribe -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*scribe_win*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+$uk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0A1D53-6B0E-4C55-9A8C-2F4E3B7C9D10}_is1'
+$old = "$env:LOCALAPPDATA\Programs\Scribe"
+$un = $null
+if (Test-Path $uk) { $un = "$((Get-ItemProperty $uk -ErrorAction SilentlyContinue).UninstallString)".Trim('"') }
+if ((-not $un -or -not (Test-Path $un)) -and (Test-Path $old)) { $un = Get-ChildItem $old -Filter 'unins*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+if ($un -and (Test-Path $un)) {
+  Write-Host '  old Scribe (Setup.exe install): running its uninstaller'
+  try { Start-Process $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -ErrorAction Stop } catch { Write-Host "  (its uninstaller didn't run: $($_.Exception.Message); removing it directly)" }
+  for ($i = 0; $i -lt 30 -and (Test-Path "$old\Scribe.exe"); $i++) { Start-Sleep -Seconds 1 }
+}
+if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue; Write-Host "  removed $old" }
+if (Test-Path $uk) { Remove-Item $uk -Recurse -Force -ErrorAction SilentlyContinue }
+$desk = "$env:USERPROFILE\Desktop"
+try { $desk = [Environment]::GetFolderPath('Desktop') } catch { }
+foreach ($l in @("$desk\Scribe.lnk", "$env:USERPROFILE\Desktop\Scribe.lnk", "$env:USERPROFILE\OneDrive\Desktop\Scribe.lnk", "$sm\Scribe.lnk", "$sm\Startup\Scribe.lnk")) { if (Test-Path $l) { Remove-Item $l -Force -ErrorAction SilentlyContinue; Write-Host "  removed $l" } }
+if (Test-Path "$sm\Scribe" -PathType Container) { Remove-Item "$sm\Scribe" -Recurse -Force -ErrorAction SilentlyContinue }
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$rv = "$((Get-ItemProperty $run -ErrorAction SilentlyContinue).Scribe)"
+if ($rv -like '*Scribe.exe*') { Remove-ItemProperty $run -Name Scribe -ErrorAction SilentlyContinue; Write-Host '  removed the old start-at-login entry' }
+try {
+  $pk = @(Get-AppxPackage -Name '*Scribe*' -ErrorAction Stop | Where-Object { $_.SignatureKind -ne 'Store' -and $_.SignatureKind -ne 'System' })
+  foreach ($p in $pk) {
+    $cache = "$env:LOCALAPPDATA\Packages\$($p.PackageFamilyName)\LocalCache\Local\Scribe"
+    if ((Test-Path "$cache\scribe.db") -and -not (Test-Path "$dir\scribe.db")) { New-Item -ItemType Directory -Force $dir | Out-Null; Copy-Item "$cache\*" $dir -Recurse -Force -ErrorAction SilentlyContinue; Write-Host '  kept the history and meetings from the Scribe app package' }
+    Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop; Write-Host "  removed app package $($p.Name)"
+  }
+} catch { Write-Host "  (app packages: $($_.Exception.Message))" }
+foreach ($d in @(Get-ChildItem $dir -Directory -Filter 'venv*' -ErrorAction SilentlyContinue)) { Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue; Write-Host "  removed old Python environment $($d.Name)" }
+if (Test-Path "$dir\updates") { Remove-Item "$dir\updates" -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path $venv) { throw "Couldn't remove the old $venv (a file is in use). Close Scribe (tray icon > Quit) and paste this again." }
 $py = @("$env:LOCALAPPDATA\Programs\Python\Python312\python.exe", "$env:ProgramFiles\Python312\python.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $py) {
   Write-Host 'Installing Python 3.12 from python.org for your account only (no admin)...'
@@ -32,13 +73,13 @@ if (-not $py) {
 }
 Write-Host "Python: $py"
 New-Item -ItemType Directory -Force $dir -ErrorAction Stop | Out-Null
-if (-not (Test-Path $vpy)) { & $py -m venv $venv; if ($LASTEXITCODE -ne 0) { throw 'Could not make the Python environment.' } }
+& $py -m venv $venv; if ($LASTEXITCODE -ne 0) { throw 'Could not make the Python environment.' }
 Write-Host 'Installing Scribe and its parts (a few minutes)...'
-& $vpy -m pip install --disable-pip-version-check --no-warn-script-location --upgrade "scribe-win @ $src#subdirectory=windows"
+& $vpy -m pip install --disable-pip-version-check --no-warn-script-location "scribe-win @ $src#subdirectory=windows"
 if ($LASTEXITCODE -ne 0) { throw 'pip install failed (see above).' }
 & $vpy -m scribe_win --fetch-speaker-models | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host 'Note: the speaker models (for meetings) did not download; Scribe can still dictate. Paste this again later to retry.' }
-$lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scribe.lnk"
+$lnk = "$sm\Scribe.lnk"
 try {
   $ico = & $vpy -c "import scribe, os; print(os.path.join(os.path.dirname(scribe.__file__), 'data', 'Scribe.ico'))"
   $s = (New-Object -ComObject WScript.Shell -ErrorAction Stop).CreateShortcut($lnk)
@@ -48,7 +89,7 @@ try {
   & $vpy -m scribe_win --make-shortcut | Out-Null
 }
 if (-not (Test-Path $lnk)) { throw 'Could not make the Start menu shortcut.' }
-Write-Host 'Done: Scribe is in your Start menu.'
+Write-Host "Done: Scribe $(& $vpy -m scribe_win --version) is in your Start menu. It updates itself from now on."
 if (-not $env:SCRIBE_NO_LAUNCH) { Start-Process "$venv\Scripts\pythonw.exe" -ArgumentList '-m', 'scribe_win' -WorkingDirectory $dir }
 }
 ==== END INSTALL ====
@@ -75,6 +116,14 @@ if (-not $env:SCRIBE_NO_LAUNCH) { Start-Process "$dir\venv\Scripts\pythonw.exe" 
 $dir = "$env:LOCALAPPDATA\Scribe"
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like '*scribe_win*' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
+$lf = "$dir\lid-original.json"
+if (Test-Path $lf) {
+  $o = Get-Content $lf -Raw | ConvertFrom-Json
+  powercfg /setacvalueindex $o.scheme SUB_BUTTONS LIDACTION $o.ac
+  powercfg /setdcvalueindex $o.scheme SUB_BUTTONS LIDACTION $o.dc
+  powercfg /setactive $o.scheme
+  Remove-Item $lf -ErrorAction SilentlyContinue; Write-Host 'Your lid-close setting is back the way it was.'
+}
 Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scribe.lnk" -ErrorAction SilentlyContinue
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $v = (Get-ItemProperty $run -ErrorAction SilentlyContinue).Scribe
@@ -87,6 +136,10 @@ Write-Host 'Python 3.12 stays installed (remove it in Settings > Apps if you lik
 ==== END UNINSTALL ====
 
 Notes
+- Kept by INSTALL and UNINSTALL: %LOCALAPPDATA%\Scribe (config.json, scribe.db history, meetings\, models\).
+  Removed by INSTALL: %LOCALAPPDATA%\Programs\Scribe (old Setup.exe install) and its uninstall entry,
+  Scribe.lnk on the desktop / Start menu / Startup folder, a start-at-login entry that runs Scribe.exe,
+  %LOCALAPPDATA%\Scribe\venv* and \updates, and Scribe app packages not from the Store (Remove-AppxPackage).
 - Everything goes in your own folders (%LOCALAPPDATA%\Scribe, your Start menu); no admin prompt.
 - SCRIBE_SRC / SCRIBE_NO_LAUNCH are only for automated tests; you don't need them.
 - If you already have Python 3.12 somewhere other than the usual places, the python.org installer

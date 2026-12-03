@@ -46,7 +46,7 @@ class Capsule(QWidget):
         self._hide.timeout.connect(self.hide_now)
         self.font_ = QFont(FONT)
         self.font_.setPixelSize(13)
-        self.font_.setWeight(QFont.Weight.DemiBold)
+        self.font_.setWeight(QFont.Weight.Medium)
         self.setAccessibleName("Scribe dictation status")
 
     # ---- public --------------------------------------------------------------------------
@@ -86,7 +86,7 @@ class Capsule(QWidget):
             return 12 + 10 + 10 + 14 * 4 + 10 + fm.horizontalAdvance("0:00") + 14
         if self.state == "thinking":
             return 14 + 30 + 10 + fm.horizontalAdvance(self.message or "Thinking") + 16
-        w = 14 + 16 + 8 + fm.horizontalAdvance(self.message) + 16
+        w = 14 + 18 + 10 + fm.horizontalAdvance(self.message) + 16
         if self.fix:
             w += fm.horizontalAdvance("Open Settings") + 16
         return min(w, 520)
@@ -146,27 +146,31 @@ class Capsule(QWidget):
             p.drawText(QRectF(54, 0, self.width() - 60, H), Qt.AlignmentFlag.AlignVCenter, self.message or "Thinking")
         elif self.state in ("done", "problem"):
             x = 14
+            # filled 18 px badge (green check / red cross), white mark on it
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(POSTER["green"] if self.state == "done" else RED))
+            c = QPointF(x + 9, mid)
+            p.drawEllipse(c, 9, 9)
+            pen = QPen(white, 1.8)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
             if self.state == "done":
-                pen = QPen(QColor(POSTER["green"]), 2.2)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(pen)
-                path = QPainterPath(QPointF(x + 2, mid))
-                path.lineTo(QPointF(x + 6, mid + 4))
-                path.lineTo(QPointF(x + 14, mid - 4))
+                path = QPainterPath(QPointF(c.x() - 4, c.y() + 0.2))
+                path.lineTo(QPointF(c.x() - 1.2, c.y() + 3))
+                path.lineTo(QPointF(c.x() + 4.2, c.y() - 3))
                 p.drawPath(path)
             else:
-                pen = QPen(QColor(RED), 2.2)
-                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(pen)
-                p.drawLine(QPointF(x + 3, mid - 5), QPointF(x + 13, mid + 5))
-                p.drawLine(QPointF(x + 13, mid - 5), QPointF(x + 3, mid + 5))
+                p.drawLine(QPointF(c.x() - 3.2, c.y() - 3.2), QPointF(c.x() + 3.2, c.y() + 3.2))
+                p.drawLine(QPointF(c.x() + 3.2, c.y() - 3.2), QPointF(c.x() - 3.2, c.y() + 3.2))
             p.setPen(white)
             fm = p.fontMetrics()
-            avail = self.width() - (x + 24) - 16 - (fm.horizontalAdvance("Open Settings") + 16 if self.fix else 0)
-            p.drawText(QRectF(x + 24, 0, avail, H), Qt.AlignmentFlag.AlignVCenter,
+            avail = self.width() - (x + 28) - 16 - (fm.horizontalAdvance("Open Settings") + 16 if self.fix else 0)
+            p.drawText(QRectF(x + 28, 0, avail, H), Qt.AlignmentFlag.AlignVCenter,
                        fm.elidedText(self.message, Qt.TextElideMode.ElideRight, int(avail)))
             if self.fix:
-                p.setPen(QColor("#8E8BF5"))
+                p.setPen(QColor(255, 255, 255, 150))
                 p.drawText(QRectF(self.width() - fm.horizontalAdvance("Open Settings") - 16, 0, 200, H),
                            Qt.AlignmentFlag.AlignVCenter, "Open Settings")
         p.end()

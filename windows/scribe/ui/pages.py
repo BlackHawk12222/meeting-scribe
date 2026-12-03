@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFil
 from .. import __version__, meetings as mt, packaged, textpipe, win32
 from ..config import HOTKEYS, PASTE_METHODS, app_dir, resource_path
 from .theme import APP_COLORS, POSTER, SPEAKER_COLORS, T
-from .widgets import (Avatar, BarList, Card, Dot, Heatmap, LevelMeter, PosterTile, chip, fmt_int, hbox,
+from .widgets import (Avatar, BarList, Card, Dot, Heatmap, LevelMeter, PosterTile, chip, dot_icon, fmt_int, hbox,
                       icon_button, label, section)
 
 
@@ -167,9 +167,9 @@ class HistoryPage(Page):
         v.setSpacing(16)
         tiles = QHBoxLayout()
         tiles.setSpacing(14)
-        self.t_today = PosterTile(POSTER["indigo"], "Today", "0", "words", height=124)
-        self.t_speed = PosterTile(POSTER["green"], "Average speed", "0", "words per minute", height=124)
-        self.t_app = PosterTile(POSTER["black"], "Top app", "-", "", height=124)
+        self.t_today = PosterTile(POSTER["indigo"], "Today", "0", "words dictated", height=150)
+        self.t_speed = PosterTile(POSTER["coral"], "Average speed", "0", "words per minute", height=150)
+        self.t_app = PosterTile(POSTER["black"], "Top app", "-", "", height=150)
         for t in (self.t_today, self.t_speed, self.t_app):
             tiles.addWidget(t)
         v.addLayout(tiles)
@@ -178,9 +178,7 @@ class HistoryPage(Page):
         v.addLayout(self.chips)
         self.list_box = QVBoxLayout()
         self.list_box.setSpacing(0)
-        self.card = Card(None, padding=6, spacing=0)
-        self.card.add(self.list_box)
-        v.addWidget(self.card)
+        v.addLayout(self.list_box)
         v.addStretch(1)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -192,16 +190,27 @@ class HistoryPage(Page):
 
     def refresh(self):
         st = self.app.history.stats()
-        self.t_today.set(fmt_int(st["today_words"]), "words")
-        self.t_speed.set(fmt_int(st["wpm"]), "words per minute, last 30 days")
+        self.t_today.set(fmt_int(st["today_words"]), "words dictated", "bars", st["week_days"])
+        self.t_speed.set(fmt_int(st["wpm"]), f"words per minute · about {st['x_typing']:.0f}x typing" if st["wpm"] else
+                         "words per minute", "ring", [min(1.0, st["wpm"] / 200.0)])
         top = st["apps"][0][0] if st["apps"] else "-"
-        self.t_app.set(top if len(top) <= 12 else top[:11] + ".", f"{fmt_int(st['apps'][0][1])} words" if st["apps"] else "")
+        total = sum(w for _a, w in st["apps"]) or 1
+        share = round(100 * st["apps"][0][1] / total) if st["apps"] else 0
+        if st["apps"]:
+            self.t_app.set(f"{share}%", f"of your words go to {top}", "dots",
+                           [1 if i < round(share / 100 * 7) else 0 for i in range(7)])
+        else:
+            self.t_app.set("-", "no dictations yet")
         clear_layout(self.chips)
         group = QButtonGroup(self)
         group.setExclusive(True)
+        colors = {a: APP_COLORS[i] for i, (a, _w) in enumerate(st["apps"][:6]) if a != "Other"}
         for i, name in enumerate([None] + [a for a, _w in st["apps"][:8]]):
             b = QPushButton(name or "All")
             b.setObjectName("ChipButton")
+            if name:
+                b.setIcon(dot_icon(colors.get(name, "#9A9AA3")))
+                b.setIconSize(QSize(8, 8))
             b.setCheckable(True)
             b.setChecked(name == self.filter_app)
             b.clicked.connect(lambda _c=False, n=name: self._set_filter(n))
@@ -212,7 +221,6 @@ class HistoryPage(Page):
         rows = self.app.history.recent(120, self.filter_app, self.query or None)
         if not rows:
             self.list_box.addWidget(label("  No dictations yet." if not self.query else "  Nothing matches.", "Secondary"))
-        colors = {a: APP_COLORS[i] for i, (a, _w) in enumerate(st["apps"][:6]) if a != "Other"}
         for d in rows:
             self.list_box.addWidget(self._row(d, colors.get(d.app or "Other", "#9A9AA3")))
 
@@ -221,26 +229,28 @@ class HistoryPage(Page):
         self.refresh()
 
     def _row(self, d, color):
+        # Poster A history row: time | app | text | words, hairline under each row
         w = QFrame()
         w.setObjectName("Row")
         h = QHBoxLayout(w)
-        h.setContentsMargins(10, 10, 6, 10)
-        h.setSpacing(10)
-        meta = QVBoxLayout()
-        meta.setSpacing(3)
-        top = hbox(Dot(color), label(d.app or "Other", "Meta"), spacing=6)
-        top.addStretch(1)
-        meta.addLayout(top)
-        meta.addWidget(label(ago(d.ts), "Meta"))
-        mw = QWidget()
-        mw.setLayout(meta)
-        mw.setFixedWidth(130)
-        h.addWidget(mw, 0, Qt.AlignmentFlag.AlignTop)
+        h.setContentsMargins(0, 12, 0, 12)
+        h.setSpacing(14)
+        t = label(ago(d.ts), "Meta")
+        t.setFixedWidth(118)
+        h.addWidget(t, 0, Qt.AlignmentFlag.AlignTop)
+        appw = QWidget()
+        appw.setLayout(hbox(Dot(color), label(d.app or "Other", "Secondary"), "stretch", spacing=7))
+        appw.setFixedWidth(130)
+        h.addWidget(appw, 0, Qt.AlignmentFlag.AlignTop)
         txt = label(d.text or f"({d.words} words; text not kept)", "Reading", wrap=True, selectable=True)
         h.addWidget(txt, 1)
-        h.addWidget(icon_button("copy", "Copy", lambda: QGuiApplication.clipboard().setText(d.text)), 0, Qt.AlignmentFlag.AlignTop)
-        h.addWidget(icon_button("edit", "Edit", lambda: self._edit(d)), 0, Qt.AlignmentFlag.AlignTop)
-        h.addWidget(icon_button("trash", "Delete", lambda: self._delete(d)), 0, Qt.AlignmentFlag.AlignTop)
+        h.addWidget(label(f"{d.words} words", "Meta"), 0, Qt.AlignmentFlag.AlignTop)
+        tools = hbox(icon_button("copy", "Copy", lambda: QGuiApplication.clipboard().setText(d.text), 14),
+                     icon_button("edit", "Edit", lambda: self._edit(d), 14),
+                     icon_button("trash", "Delete", lambda: self._delete(d), 14), spacing=0)
+        tw = QWidget()
+        tw.setLayout(tools)
+        h.addWidget(tw, 0, Qt.AlignmentFlag.AlignTop)
         return w
 
     def _edit(self, d):
@@ -372,6 +382,16 @@ class MeetingsPage(Page):
         if state == "recording":
             self.meter = LevelMeter()
             self.dv.addWidget(self.meter)
+            from ..power import LID_NOTE
+
+            self.silence = label("Scribe hasn't heard anything from the microphone for a while. " + LID_NOTE,
+                                 "Secondary", wrap=True)
+            self.silence_card = Card(None, padding=14)
+            self.silence_card.setObjectName("Notice")
+            self.silence_card.add(self.silence)
+            self.silence_card.hide()
+            self._quiet_since = None
+            self.dv.addWidget(self.silence_card)
             stop = QPushButton("Stop recording")
             stop.setObjectName("Primary")
             stop.clicked.connect(self.app.stop_meeting)
@@ -407,6 +427,16 @@ class MeetingsPage(Page):
             s = int(self.app.capture.seconds)
             self.live_label.setText(f"{s // 60}:{s % 60:02d} · {self.app.capture.sources()}")
             self.meter.set(self.app.capture.level)
+            mic = self.app.capture.mic
+            if hasattr(self, "silence_card") and mic is not None:
+                import time as _t
+
+                quiet = mic.level < 0.002 or _t.monotonic() - mic.last > 3
+                if not quiet:
+                    self._quiet_since = None
+                elif self._quiet_since is None:
+                    self._quiet_since = _t.monotonic()
+                self.silence_card.setVisible(bool(self._quiet_since and _t.monotonic() - self._quiet_since > 12))
         elif st == "processing":
             stage, frac = self.app.meeting_progress
             self.live_label.setText(stage)
@@ -433,7 +463,7 @@ class MeetingsPage(Page):
         tiles.addWidget(PosterTile(POSTER["coral"], "Speakers", str(len(labels)),
                                    "labeled by voice" if m.diarized else "one track", height=120))
         tiles.addWidget(PosterTile(POSTER["green"], "Action items", str(len(n.actions)),
-                                   f"{len(n.decisions)} decisions", height=120))
+                                   f"{len(n.decisions)} decision" + ("" if len(n.decisions) == 1 else "s"), height=120))
         self.dv.addLayout(tiles)
         unnamed = [l for l in labels if l not in m.speakers]
         if m.diarized and unnamed:
@@ -674,6 +704,100 @@ class DictionaryPage(Page):
 
 
 # ---------------------------------------------------------------------------------------------
+# Profile (Mac 0.8.7 ProfileView, without accounts/sync: nothing here leaves this PC)
+# ---------------------------------------------------------------------------------------------
+
+
+class ProfilePage(Page):
+    title = "Profile"
+
+    def __init__(self, app):
+        super().__init__(app)
+        inner = QWidget()
+        inner.setObjectName("Page")
+        self.v = QVBoxLayout(inner)
+        self.v.setContentsMargins(28, 26, 28, 28)
+        self.v.setSpacing(18)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(scroll_page(inner))
+
+    def _member_since(self) -> float:
+        s = self.app.settings
+        if not s.member_since:
+            first = [d.ts for d in self.app.history.recent(100000)][-1:] if self.app.history.count() else []
+            ms = [m.created for m in self.app.meetings.all()]
+            s.member_since = min(first + ms) if (first or ms) else dt.datetime.now().timestamp()
+            self.app.save_settings()
+        return s.member_since
+
+    def refresh(self):
+        v = self.v
+        clear_layout(v)
+        s = self.app.settings
+        name = s.profile_name.strip() or "You"
+        head = QHBoxLayout()
+        head.setSpacing(16)
+        head.addWidget(Avatar(name[0].upper() if s.profile_name.strip() else "Y", 0, size=64))
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(label(name, "PageTitle"))
+        since = dt.datetime.fromtimestamp(self._member_since())
+        col.addWidget(label(f"Using Scribe since {since.strftime('%B %Y')}", "Secondary"))
+        head.addLayout(col)
+        head.addStretch(1)
+        edit = QPushButton("Edit name")
+        edit.clicked.connect(self._rename)
+        head.addWidget(edit, 0, Qt.AlignmentFlag.AlignVCenter)
+        v.addLayout(head)
+        st = self.app.history.stats()
+        tiles = QHBoxLayout()
+        tiles.setSpacing(14)
+        total = st["total_words"]
+        short = f"{total / 1000:.1f}k" if total >= 10000 else fmt_int(total)
+        for color, cap, num, det in (
+                (POSTER["indigo"], "Words dictated", short, "all time"),
+                (POSTER["coral"], "Streak", str(st["streak"]), "day in a row" if st["streak"] == 1 else "days in a row"),
+                (POSTER["green"], "Speed", fmt_int(st["wpm"]) if st["wpm"] else "-", "words per minute"),
+                (POSTER["black"], "Meetings", str(len(self.app.meetings.all())), "recorded on this PC")):
+            t = PosterTile(color, cap, num, det, height=150)
+            t.set(num, det)
+            tiles.addWidget(t)
+        v.addLayout(tiles)
+        v.addWidget(section("Settings"))
+        theme = {"system": "Follows Windows", "light": "Light", "dark": "Dark"}[s.theme]
+        rows = [("Shortcut & style", f"{s.hotkey} · {textpipe.STYLES[s.style][0]}", "Dictation"),
+                ("Appearance", theme, "General"),
+                ("Updates", "Installs updates by itself" if s.extra.get("auto_install_updates", True) else
+                 "Asks before installing", "Updates"),
+                ("Your data", "History, meetings and voices stay on this PC", "General")]
+        for title, detail, target in rows:
+            b = QPushButton()
+            b.setObjectName("LinkRow")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bl = QHBoxLayout(b)
+            bl.setContentsMargins(14, 10, 14, 10)
+            bl.addWidget(label(title, "Headline"))
+            bl.addStretch(1)
+            bl.addWidget(label(detail, "Meta"))
+            b.setMinimumHeight(48)
+            b.clicked.connect(lambda _c=False, t=target: (self.app.window.go("settings"),
+                                                          self.app.window.pages["settings"].open(t)))
+            v.addWidget(b)
+        v.addWidget(label("Your name is stored only on this PC. Scribe has no account and sends nothing anywhere.",
+                          "Meta", wrap=True))
+        v.addStretch(1)
+
+    def _rename(self):
+        text, ok = QInputDialog.getText(self, "Your name", "What should Scribe call you?",
+                                        text=self.app.settings.profile_name)
+        if ok:
+            self.app.settings.profile_name = text.strip()[:60]
+            self.app.save_settings()
+            self.refresh()
+
+
+# ---------------------------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------------------------
 
@@ -859,7 +983,7 @@ class SettingsPage(Page):
 
         mc = Card("Microphone")
         self.mic = QComboBox()
-        self.mic.addItem("Windows default", "")
+        self.mic.addItem("Automatic (the Windows default microphone)", "")
         for name in self.app.list_mics():
             self.mic.addItem(name, name)
         i = self.mic.findData(s.microphone)
@@ -876,6 +1000,19 @@ class SettingsPage(Page):
         mc.add(label("If nothing moves, check Windows Settings › Privacy & security › Microphone › "
                      "“Let desktop apps access your microphone”.", "Meta", wrap=True))
         v.addWidget(mc)
+
+        lc = Card("Lid closed")
+        lc.add(self._check("Keep listening with the lid closed", "keep_listening_lid_closed",
+                           lambda _on: self.app.apply_lid_setting(),
+                           "While Scribe runs, closing the lid doesn't put the PC to sleep, so dictation and meeting "
+                           "recordings keep going. Your usual lid setting comes back when you turn this off or quit "
+                           "Scribe. No admin rights needed."))
+        from ..power import LID_NOTE
+
+        lc.add(label(LID_NOTE, "Meta", wrap=True))
+        if getattr(self.app, "lid_message", ""):
+            lc.add(label(self.app.lid_message, "Secondary", wrap=True))
+        v.addWidget(lc)
 
         sc = Card("Style")
         g = QButtonGroup(sc)
@@ -949,7 +1086,16 @@ class SettingsPage(Page):
             c.add(label(off, "Secondary", wrap=True))
             v.addWidget(c)
             return
-        c.add(self._check("Check for updates once a day", "check_updates"))
+        from .. import ota
+
+        if ota.is_terminal_install():
+            c.add(self._check("Check for updates", "check_updates", None,
+                              "At start and every few hours, Scribe asks GitHub for the newest Windows version."))
+            c.add(self._check("Install updates automatically", "auto_install_updates", None,
+                              "Installs a new version by itself and restarts Scribe, never while you're dictating or "
+                              "recording a meeting. When off, you get an \u201cUpdate ready\u201d button instead."))
+        else:
+            c.add(self._check("Check for updates once a day", "check_updates"))
         self.up_status = label(self.app.update_status, "Secondary", wrap=True)
         c.add(self.up_status)
         b = QPushButton("Check now")
@@ -962,7 +1108,10 @@ class SettingsPage(Page):
             row.addWidget(r)
         row.addStretch(1)
         c.add(row)
-        c.add(label("Updates come from this app's GitHub releases tagged windows-…, are checked with SHA-256, "
+        c.add(label("Updates are pip-installed into Scribe's own Python environment from the exact GitHub commit that "
+                    "was checked, then Scribe restarts. Per user, no admin rights needed. Your history, meetings, "
+                    "dictionary and models are kept." if ota.is_terminal_install() else
+                    "Updates come from this app's GitHub releases tagged windows-…, are checked with SHA-256, "
                     "download to your own folder and are swapped in when Scribe restarts. No admin rights needed.",
                     "Meta", wrap=True))
         v.addWidget(c)

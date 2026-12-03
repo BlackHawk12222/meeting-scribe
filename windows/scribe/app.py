@@ -39,8 +39,12 @@ def updates_off_reason() -> str | None:
     """Why the built-in updater is off (MSIX: the Store updates it; source install: pip does), or None."""
     from .config import installed_from_source
 
+    from . import ota
+
     if packaged.is_packaged():
         return STORE_UPDATES
+    if ota.is_terminal_install():
+        return None  # over-the-air updates (scribe/ota.py)
     if installed_from_source():
         return SOURCE_UPDATES
     return None
@@ -55,9 +59,14 @@ def _qt():
 def load_fonts():
     from PySide6.QtGui import QFontDatabase
 
-    f = resource_path("fonts/extra.ttf")  # none bundled; Segoe UI comes with Windows
-    if f.exists():
-        QFontDatabase.addApplicationFont(str(f))
+    # Inter 4.1 (SIL OFL), the typeface of the Mac app's Poster design; static weights (a variable font's
+    # weight axis isn't applied by every Qt font engine). Inter Display ExtraBold = the big poster numbers.
+    folder = resource_path("fonts")
+    loaded = []
+    for f in sorted(folder.glob("*.ttf")) if folder.is_dir() else []:
+        if QFontDatabase.addApplicationFont(str(f)) >= 0:
+            loaded.append(f.stem)
+    log.info("fonts: %s", ", ".join(loaded) or "none loaded (Segoe UI)")
 
 
 def app_icon():
@@ -104,6 +113,11 @@ class Controller:
         self.bridge = Bridge()
         self.bridge.sig.connect(self._on_signal, QtCore.Qt.ConnectionType.QueuedConnection)
 
+        from .power import LidAction
+
+        self.lid = LidAction(app_dir() / "lid-original.json")
+        self.lid_message = ""
+        self._meeting_awake = False
         self.apply_theme_setting(refresh=False)
         self.capsule = Capsule()
         self.capsule.open_settings.connect(lambda: self.show_window("settings"))
@@ -156,6 +170,22 @@ class Controller:
             self.events.append("ready")
             if self.settings.check_updates and not self.test:
                 self.check_updates(manual=False)
+                QtCore, _, _ = _qt()
+                self._update_timer = QtCore.QTimer()
+                self._update_timer.timeout.connect(lambda: self.settings.check_updates and not self.update_ready
+                                                   and self.check_updates(manual=False))
+                self._update_timer.start(30 * 60 * 1000)  # looks every 30 min; checks GitHub every 4 hours
+            res = None
+            try:
+                from . import ota
+
+                res = ota.last_result(updates_dir()) if ota.is_terminal_install() else None
+            except Exception:  # noqa: BLE001
+                pass
+            if res and res.get("time", 0) > time.time() - 600 and not self.test:
+                self.capsule.show_state("done" if res.get("ok") else "problem",
+                                        f"Updated to {res.get('version')}" if res.get("ok") else "The update didn't install",
+                                        hide_after_ms=3500)
         elif kind == "fatal":
             _, _, QtWidgets = _qt()
             self.events.append("fatal:" + str(payload))
@@ -191,20 +221,38 @@ class Controller:
                 self.settings.save()
             if self.window.current == "settings":
                 self.window.refresh_current()
+        elif kind == "lid":
+            self.lid_message = payload or ""
+            if payload and self.tray:
+                self.tray.showMessage("Scribe", payload, app_icon(), 6000)
+            if self.window.current == "settings":
+                self.window.refresh_current()
         elif kind == "update_status":
             self.update_status = payload
             if self.window.current == "settings":
                 self.window.refresh_current()
         elif kind == "update_ready":
             self.update_ready = True
-            self.update_status = f"Version {payload} is downloaded. Restart Scribe to finish updating."
+            if getattr(self, "_ota", None):
+                auto = self.settings.auto_install_updates
+                self.update_status = (f"Update ready: version {payload}. "
+                                      + ("Scribe installs it by itself when you're not dictating or recording."
+                                         if auto else "Click Restart to update."))
+            else:
+                self.update_status = f"Version {payload} is downloaded. Restart Scribe to finish updating."
+            self.window.show_update_ready(payload)
             if self.tray:
                 self.tray.showMessage("Scribe", self.update_status, app_icon(), 5000)
+            if getattr(self, "_ota", None) and self.settings.auto_install_updates:
+                QtCore, _, _ = _qt()
+                QtCore.QTimer.singleShot(5_000, self._auto_install)
 
     # ---- startup -----------------------------------------------------------------------------
 
     def start(self, show_window: bool):
         threading.Thread(target=self._load_model, name="worker-load", daemon=True).start()
+        if not self.test:
+            self.apply_lid_setting(at_launch=True)
         if show_window:
             self.show_window("home")
 
@@ -297,6 +345,30 @@ class Controller:
         ok = win32.run_at_login_set(on, win32.exe_command("--background"))
         log.info("start at login %s: %s", "on" if on else "off", "ok" if ok else "failed")
 
+    def apply_lid_setting(self, at_launch: bool = False):
+        """Settings > Keep listening with the lid closed (see scribe/power.py)."""
+        on = bool(self.settings.keep_listening_lid_closed)
+
+        def work():
+            try:
+                ok = self.lid.at_launch(on) if at_launch else (self.lid.apply() if on else self.lid.restore())
+                self.post("lid", "" if ok else self.lid.message or "Couldn't change the lid setting.")
+            except Exception:  # noqa: BLE001
+                log.exception("lid setting failed")
+
+        threading.Thread(target=work, name="worker-lid", daemon=True).start()
+
+    def _update_awake(self):
+        from .power import stay_awake
+
+        want = bool(self.recorder.active or self.meeting_state == "recording")
+        if want != getattr(self, "_awake", False):
+            self._awake = want
+            try:
+                stay_awake(want)
+            except Exception:  # noqa: BLE001
+                log.exception("SetThreadExecutionState failed")
+
     def apply_hotkey(self):
         from .hotkey import DictationKey
 
@@ -358,6 +430,7 @@ class Controller:
         elif ev == "cancel":
             if self.recorder.active:
                 self.recorder.stop()
+                self._update_awake()
             if self.capsule.state == "listening":
                 self.capsule.hide_now()
         elif ev == "handsfree":
@@ -380,12 +453,14 @@ class Controller:
             self.capsule.show_state("problem", "No microphone", hide_after_ms=3500, fix=True)
             return
         self._target = win32.foreground_app()
+        self._update_awake()
         self.capsule.show_state("listening", "Listening", level_fn=lambda: self.recorder.level)
 
     def _end_recording(self):
         if not self.recorder.active:
             return
         audio = self.recorder.stop()
+        self._update_awake()
         sr = self.recorder.sample_rate
         if audio.size < sr * 0.25:
             self.capsule.hide_now()
@@ -458,6 +533,7 @@ class Controller:
             QtCore.QTimer.singleShot(450, lambda: win32.clipboard_restore(snapshot))
 
     def _done(self, app_name):
+        self._last_dictation = time.time()
         self.events.append("pasted")
         self.capsule.show_state("done", f"Pasted into {app_name}" if app_name else "Done", hide_after_ms=1400)
         if self.window.isVisible() and self.window.current in ("home", "history"):
@@ -491,6 +567,7 @@ class Controller:
             self.capture = None
             return
         self.meeting_state = "recording"
+        self._update_awake()
         self.window.set_recording(True)
         if hasattr(self, "_tray_meet"):
             self._tray_meet.setText("Stop the meeting recording")
@@ -501,6 +578,7 @@ class Controller:
             return
         cap, self.capture = self.capture, None
         self.meeting_state = "processing"
+        self._update_awake()
         self.meeting_progress = ("Saving the recording", None)
         if hasattr(self, "_tray_meet"):
             self._tray_meet.setText("Start a meeting recording")
@@ -581,14 +659,33 @@ class Controller:
         if off:
             self.update_status = off
             return
+        from . import ota
+
         if not manual:
             stamp = app_dir() / "last-update-check"
             try:
-                if time.time() - stamp.stat().st_mtime < 86400:
+                if time.time() - stamp.stat().st_mtime < (ota.CHECK_EVERY - 60 if ota.is_terminal_install() else 86400):
                     return
             except FileNotFoundError:
                 pass
             stamp.write_text(str(time.time()), encoding="utf-8")
+        if ota.is_terminal_install():
+            self.post("update_status", "Checking…")
+
+            def ota_work():
+                try:
+                    u = ota.check(__version__)
+                    if u is None:
+                        self.post("update_status", f"You're up to date ({__version__}).")
+                    else:
+                        self._ota = u
+                        self.post("update_ready", u.version)
+                except Exception as e:  # noqa: BLE001
+                    log.info("update check failed: %s", e)
+                    self.post("update_status", f"Couldn't check for updates ({e.__class__.__name__}).")
+
+            threading.Thread(target=ota_work, name="worker-ota", daemon=True).start()
+            return
         p = updater.pending(updates_dir())
         if p:
             self._update_pending = p
@@ -612,10 +709,37 @@ class Controller:
 
         threading.Thread(target=work, name="worker-update", daemon=True).start()
 
+    def is_idle(self) -> bool:
+        """Nothing is being recorded or processed (updates never interrupt a dictation or a meeting)."""
+        return (not self.busy and not self.recorder.active and self.meeting_state == "idle" and self.capture is None
+                and time.time() - getattr(self, "_last_dictation", 0) > 60)
+
+    def _auto_install(self):
+        QtCore, _, _ = _qt()
+        if not getattr(self, "_ota", None) or not self.settings.auto_install_updates:
+            return
+        if not self.is_idle():
+            QtCore.QTimer.singleShot(60_000, self._auto_install)  # try again in a minute
+            return
+        log.info("ota: installing %s by itself (Settings > Updates > Install updates automatically)", self._ota.version)
+        self.restart_to_update()
+
     def restart_to_update(self):
-        from . import updater
+        from . import ota, updater
 
         _, _, QtWidgets = _qt()
+        if getattr(self, "_ota", None):
+            if not self.is_idle() and self.meeting_state != "idle":
+                QtWidgets.QMessageBox.information(self.window, "Scribe", "Scribe will update after the meeting is done.")
+                return
+            try:
+                ota.install(self._ota, updates_dir(), relaunch=True, background=not self.window.isVisible())
+            except Exception as e:  # noqa: BLE001
+                log.exception("ota install failed to start")
+                self.update_status = f"Couldn't start the update ({e.__class__.__name__})."
+                return
+            self.quit()
+            return
         p = self._update_pending or updater.pending(updates_dir())
         target = updater.app_folder()
         if packaged.is_packaged() or not p or target is None:
@@ -637,6 +761,11 @@ class Controller:
 
     def quit(self):
         try:
+            if not self.test:
+                try:
+                    self.lid.restore()  # put the lid-close action back the way it was
+                except Exception:  # noqa: BLE001
+                    log.exception("lid restore failed")
             if self.capture is not None:
                 self.capture.stop()
             if self.key:
@@ -820,6 +949,12 @@ def _main(argv) -> int:
     p.add_argument("--download-model", action="store_true", help="download the speech model and exit")
     p.add_argument("--make-shortcut", action="store_true",
                    help="(from-source install) create Start menu > Scribe for pythonw -m scribe_win and exit")
+    p.add_argument("--update-now", action="store_true",
+                   help="(terminal install) check GitHub for a newer version; if there is one, install it and exit")
+    p.add_argument("--no-relaunch", action="store_true", help="with --update-now: don't start Scribe afterwards")
+    p.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--lid-test", action="store_true",
+                   help="(CI) save, set and restore the power plan's lid-close action, then exit")
     p.add_argument("--fetch-speaker-models", action="store_true",
                    help="download the two small speaker models (meetings) into %%LOCALAPPDATA%%\\Scribe\\models and exit")
     args, rest = p.parse_known_args(argv)
@@ -844,6 +979,14 @@ def _main(argv) -> int:
         if sys.stdout is not None:
             print(lnk)
         return 0
+    if args.update_now:
+        from . import ota
+
+        return ota.update_now(__version__, updates_dir(), not args.no_relaunch, Path(args.out) if args.out else None)
+    if args.lid_test:
+        from .power import selftest as lid_selftest
+
+        return lid_selftest(app_dir() / "lid-original.json", Path(args.out) if args.out else None)
     if args.fetch_speaker_models:
         from .speaker_fetch import fetch
 

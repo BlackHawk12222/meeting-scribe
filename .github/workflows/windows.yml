@@ -82,6 +82,38 @@ jobs:
           python tests/test_transcribe.py ..\Resources\SelfTest\dictation_sample.wav ..\Resources\SelfTest\dictation_sample.txt --model-dir models 2>&1 | Tee-Object -FilePath ci-out\engine-test.txt
           if ($LASTEXITCODE -ne 0) { throw "engine test failed" }
 
+      - name: Lid-close action (powercfg save, set "do nothing", restore; runner user and limited user)
+        id: lid
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          $appdata = Join-Path $env:USERPROFILE "scribe-ci-lid"
+          New-Item -ItemType Directory -Force $appdata | Out-Null
+          $env:LOCALAPPDATA = $appdata
+          $py = (Get-Command python).Source
+          $res = [ordered]@{}
+          # start from Sleep (AC) / Hibernate (DC) so the test sees a real change and a real restore
+          powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 1 | Out-Host
+          powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 2 | Out-Host
+          powercfg /setactive SCHEME_CURRENT | Out-Host
+          powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION | Out-Host
+          python tests\run_limited.py --normal --timeout 120 -- $py run_scribe.py --lid-test --out (Join-Path $appdata "lid-runner.json")
+          $res.runner_exit = $LASTEXITCODE
+          python tests\run_limited.py --timeout 120 -- $py run_scribe.py --lid-test --out (Join-Path $appdata "lid-limited.json")
+          $res.limited_exit = $LASTEXITCODE
+          foreach ($t in "runner", "limited") { $f = Join-Path $appdata "lid-$t.json"; if (Test-Path $f) { $res[$t] = Get-Content $f -Raw | ConvertFrom-Json } }
+          $res | ConvertTo-Json -Depth 5 | Tee-Object -FilePath ci-out\lid-test.json
+          if (-not $res.runner -or -not $res.runner.pass) { throw "lid-close save/set/restore failed on the runner" }
+          if (-not $res.limited -or -not $res.limited.pass) { Write-Host "::warning::lid-close change refused for the limited user (see ci-out/lid-test.json)" }
+
+      - name: Over-the-air update (an older terminal install updates itself to this version, limited user)
+        id: ota
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          python tests\ota_test.py --work (Join-Path $env:RUNNER_TEMP "ota") --out ci-out\ota-test.json --limited
+          if ($LASTEXITCODE -ne 0) { throw "over-the-air update test failed" }
+
       - name: Install Inno Setup (CI build tool only)
         run: |
           $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
@@ -330,8 +362,38 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         run: |
-          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
           $env:SCRIBE_NO_LAUNCH = "1"
+          # ---- older installs first (cleanup test): the previous terminal install (its own block and code,
+          # commit 51e5ed4) and the old per-user Setup.exe with desktop shortcut + start at login ----
+          $prev = "51e5ed45773b949d39899a693956359ce523ce73"
+          $oldTxt = Join-Path $env:RUNNER_TEMP "old-terminal-install.txt"
+          Invoke-WebRequest "https://raw.githubusercontent.com/${{ github.repository }}/$prev/windows/install/terminal-install.txt" -OutFile $oldTxt
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/$prev.zip"
+          $oldlog = Join-Path $env:USERPROFILE "scribe-paste-old-install.log"
+          $enc = & $env:CIPY tests\paste_block.py $oldTxt INSTALL --log $oldlog
+          $savedPath = $env:PSModulePath; Remove-Item Env:PSModulePath
+          & $env:CIPY tests\run_limited.py --timeout 1500 -- powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -EncodedCommand $enc
+          $oldcode = $LASTEXITCODE
+          $env:PSModulePath = $savedPath
+          if (Test-Path $oldlog) { Copy-Item $oldlog ci-out\paste-old-install.log; Get-Content $oldlog -Tail 15 }
+          $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
+          $pre = [ordered]@{ old_terminal_exit = $oldcode; old_terminal_version = "$(& "$venv\Scripts\python.exe" -m scribe_win --version)" }
+          $setup = (Resolve-Path Scribe-Windows-Setup.exe).Path
+          & $env:CIPY tests\run_limited.py --timeout 300 -- $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/TASKS=desktopicon,startup"
+          $pre.old_setup_exit = $LASTEXITCODE
+          $oldDir = Join-Path $env:LOCALAPPDATA "Programs\Scribe"
+          $uk = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0A1D53-6B0E-4C55-9A8C-2F4E3B7C9D10}_is1"
+          $desk = [Environment]::GetFolderPath("Desktop")
+          $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          $pre.old_setup_exe = Test-Path "$oldDir\Scribe.exe"; $pre.old_uninstall_key = Test-Path $uk
+          $pre.old_desktop_lnk = Test-Path "$desk\Scribe.lnk"; $pre.old_run_value = "$((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Scribe)"
+          # user data that must survive
+          $data = Join-Path $env:LOCALAPPDATA "Scribe"
+          New-Item -ItemType Directory -Force "$data\meetings\ci-keep", "$data\models\ci-keep" | Out-Null
+          "keep" | Set-Content "$data\meetings\ci-keep\meeting.json"; "keep" | Set-Content "$data\models\ci-keep\model.txt"; "keep" | Set-Content "$data\scribe.db.ci-keep"
+          $pre | ConvertTo-Json | Tee-Object -FilePath ci-out\cleanup-before.json
+          # ---- now the new block, from this commit ----
+          $env:SCRIBE_SRC = "https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip"
           $log = Join-Path $env:USERPROFILE "scribe-paste-install.log"
           $enc = & $env:CIPY tests\paste_block.py install\terminal-install.txt INSTALL --log $log
           # A pasted block runs in a fresh Windows PowerShell; don't hand it pwsh 7's module path (CI only).
@@ -348,8 +410,17 @@ jobs:
           $res = [ordered]@{ exit = $code; python_per_user = (Test-Path $py); venv = (Test-Path "$venv\Scripts\pythonw.exe"); shortcut = (Test-Path $lnk) }
           if ($res.shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $res.shortcut_target = $sc.TargetPath; $res.shortcut_args = $sc.Arguments }
           if (Test-Path $py) { $ps = Get-AuthenticodeSignature $py; $res.python_signature = "$($ps.Status) $($ps.SignerCertificate.Subject)" }
-          $res | ConvertTo-Json | Tee-Object -FilePath ci-out\paste-install.json
+          $res.version = "$(& "$venv\Scripts\python.exe" -m scribe_win --version)"
+          $res.old_setup_gone = -not (Test-Path $oldDir) -and -not (Test-Path $uk)
+          $res.desktop_lnk_gone = -not (Test-Path "$desk\Scribe.lnk")
+          $res.run_value_after = "$((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Scribe)"
+          $res.data_kept = (Test-Path "$data\meetings\ci-keep\meeting.json") -and (Test-Path "$data\models\ci-keep\model.txt") -and (Test-Path "$data\scribe.db.ci-keep")
+          $res.models_kept = Test-Path (Join-Path $data "models")
+          $res.before = $pre
+          $res | ConvertTo-Json -Depth 4 | Tee-Object -FilePath ci-out\paste-install.json
+          Remove-Item "$data\meetings\ci-keep", "$data\models\ci-keep", "$data\scribe.db.ci-keep" -Recurse -Force -ErrorAction SilentlyContinue
           if ($code -ne 0 -or -not $res.venv -or -not $res.shortcut -or $res.shortcut_args -ne "-m scribe_win") { throw "pasted install failed ($code)" }
+          if (-not $pre.old_setup_exe -or -not $res.old_setup_gone -or -not $res.desktop_lnk_gone -or $res.run_value_after -like "*Scribe.exe*" -or -not $res.data_kept) { throw "cleanup of the older installs failed (see ci-out/paste-install.json)" }
 
       - name: Authenticode report of the terminal install (every .exe/.dll/.pyd)
         id: sig_report
@@ -452,13 +523,20 @@ jobs:
       - name: Results of the steps allowed to fail
         if: always()
         run: |
-          $o = [ordered]@{ msix_build = "${{ steps.msix_build.outcome }}"; msix_test = "${{ steps.msix_test.outcome }}"; screenshots = "${{ steps.shots.outcome }}"; per_user_python = "${{ steps.peruser_python.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
+          $o = [ordered]@{ lid = "${{ steps.lid.outcome }}"; ota = "${{ steps.ota.outcome }}"; msix_build = "${{ steps.msix_build.outcome }}"; msix_test = "${{ steps.msix_test.outcome }}"; screenshots = "${{ steps.shots.outcome }}"; per_user_python = "${{ steps.peruser_python.outcome }}"; terminal_install = "${{ steps.paste_install.outcome }}";
                            authenticode_report = "${{ steps.sig_report.outcome }}"; terminal_smoke = "${{ steps.paste_smoke.outcome }}";
                            terminal_update_uninstall_clm = "${{ steps.paste_more.outcome }}" }
           New-Item -ItemType Directory -Force ci-out | Out-Null
           $o | ConvertTo-Json | Tee-Object -FilePath ci-out\soft-steps.json
           $bad = $o.Keys | Where-Object { $o[$_] -ne "success" }
           if ($bad) { throw "these steps did not pass: $($bad -join ', ')" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Scribe-Windows-ci-out
+          path: windows/ci-out/
+          retention-days: 14
 
       - uses: actions/upload-artifact@v4
         if: always()
