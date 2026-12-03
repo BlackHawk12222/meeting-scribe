@@ -18,7 +18,10 @@ enum Main {
         } else {
             LegacyMigration.runOnce()        // settings + sync token from an older bundle id, once
             // Tachys: start loading the dictation models now, before the window is built.
-            MainActor.assumeIsolated { TachysEngine.startEarlyLoad() }
+            MainActor.assumeIsolated {
+                TachysEngine.startEarlyLoad()
+                PerfProbe.armIfRequested()       // 0.8.4: CI-only measurement run (--perf-probe), else nothing
+            }
             ScribeApp.main()
         }
     }

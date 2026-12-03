@@ -71,6 +71,9 @@ enum SelfTest072 {
         // 0.7.3.1: meetings still work with FluidAudio's TTS data stripped from the app.
         let mt = await SelfTest0731.meetingCheck()
         out["meeting_after_tts_strip"] = mt.0; failures += mt.1
+        // 0.8.4: background processing + idle cost, measured in a normal app launch (PerfProbe).
+        let a084 = await SelfTest084.run()
+        out["v084"] = a084.0; failures += a084.1
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }
