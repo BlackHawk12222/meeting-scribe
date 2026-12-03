@@ -296,8 +296,8 @@ enum SelfTest083 {
         let page = pastePage(in: dir)
         let parts: [(String, Double, @Sendable (Box) async -> Void)] = [
             ("textedit", 60, { box in await textEditPart(box) }),
-            ("firefox", 90, { box in await browserPart("firefox", "org.mozilla.firefox", page: page, dir: dir, box: box) }),
             ("chrome", 90, { box in await browserPart("chrome", "com.google.Chrome", page: page, dir: dir, box: box) }),
+            ("firefox", 90, { box in await browserPart("firefox", "org.mozilla.firefox", page: page, dir: dir, box: box) }),
         ]
         for (name, limit, part) in parts {
             log("v083 apps: \(name) start")
@@ -366,8 +366,20 @@ enum SelfTest083 {
             row["skipped"] = "not installed on this runner"; return
         }
         log("v083 apps: \(name) launching")
-        let app = await launch(appURL, args: browserArgs(name, page: page, profile: dir.appendingPathComponent("\(name)-profile")))
-        guard let app else { row["skipped"] = "couldn't launch"; return }
+        // Started as a plain process: NSWorkspace.openApplication never returned for Firefox on the
+        // runner (run 47004589810), so don't wait on LaunchServices.
+        guard let exe = Bundle(url: appURL)?.executableURL else { row["skipped"] = "no executable"; return }
+        let proc = Process()
+        proc.executableURL = exe
+        proc.arguments = browserArgs(name, page: page, profile: dir.appendingPathComponent("\(name)-profile"))
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { row["skipped"] = "couldn't start: \(error.localizedDescription)"; return }
+        let procPid = proc.processIdentifier
+        _ = await waitUntil(20) { NSRunningApplication(processIdentifier: procPid) != nil }
+        guard let app = NSRunningApplication(processIdentifier: procPid) else {
+            proc.terminate(); row["skipped"] = "process started but never became an app"; return
+        }
         let pid = app.processIdentifier
         defer { app.terminate(); let a = app; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !a.isTerminated { a.forceTerminate() } } }
         let loaded = await waitUntil(40) { (title(of: pid) ?? "").contains("scribe-ready") }
