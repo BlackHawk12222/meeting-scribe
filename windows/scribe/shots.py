@@ -115,16 +115,18 @@ def take_screenshots(qapp, out: Path, meeting_json: str | None) -> int:
     ctl.capsule.hide_now()
     width = max(p.width() for p in pics) + 48
     height = sum(p.height() + 16 for p in pics) + 32
-    canvas = QPixmap(width, height)
-    canvas.fill(QColor("#EDEDF0"))
-    painter = QPainter(canvas)
-    y = 16
-    for pm in pics:
-        painter.drawPixmap(QPoint(24, y), pm)
-        y += pm.height() + 16
-    painter.end()
-    canvas.save(str(out / "capsule-states.png"))
-    saved.append("capsule-states.png")
+    for tag, bg in (("light", "#EDEDF0"), ("dark", "#1C1C1F")):
+        canvas = QPixmap(width, height)
+        canvas.fill(QColor(bg))
+        painter = QPainter(canvas)
+        y = 16
+        for pm in pics:
+            painter.drawPixmap(QPoint(24, y), pm)
+            y += pm.height() + 16
+        painter.end()
+        name = "capsule-states.png" if tag == "light" else "capsule-states-dark.png"
+        canvas.save(str(out / name))
+        saved.append(name)
     (out / "screenshots.json").write_text(json.dumps({"files": saved, "data": "synthetic demo data"}, indent=1),
                                           encoding="utf-8")
     _ = QRect

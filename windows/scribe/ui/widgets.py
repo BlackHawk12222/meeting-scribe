@@ -227,7 +227,7 @@ class PosterTile(QWidget):
         self.values: list = []
         self.setMinimumHeight(height)
         self.setMaximumHeight(height)
-        self.setMinimumWidth(200)
+        self.setMinimumWidth(130)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName(f"{caption}: {number}. {detail}")
 

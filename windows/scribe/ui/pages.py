@@ -24,6 +24,7 @@ from .widgets import (Avatar, BarList, Card, Dot, Heatmap, LevelMeter, PosterTil
 def scroll_page(inner: QWidget) -> QScrollArea:
     sa = QScrollArea()
     sa.setWidgetResizable(True)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     sa.setFrameShape(QScrollArea.Shape.NoFrame)
     sa.setWidget(inner)
     return sa
@@ -282,7 +283,7 @@ class MeetingsPage(Page):
         h.setSpacing(0)
         side = QWidget()
         side.setObjectName("SideList")
-        side.setFixedWidth(300)
+        side.setFixedWidth(264)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(12, 14, 12, 12)
         sv.setSpacing(8)
@@ -290,6 +291,9 @@ class MeetingsPage(Page):
         b.clicked.connect(self._import)
         sv.addWidget(b)
         self.list = QListWidget()
+        self.list.setWordWrap(True)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.itemSelectionChanged.connect(self._picked)
         sv.addWidget(self.list, 1)
         h.addWidget(side)
@@ -450,7 +454,9 @@ class MeetingsPage(Page):
         n = mt.Notes(**m.notes) if m.notes else mt.Notes()
         lines = m.line_objs()
         labels = sorted({l.speaker for l in lines}, key=lambda x: int(x[1:]) if x[1:].isdigit() else 99)
-        title_row = hbox(label(m.title, "PageTitle"), "stretch",
+        tl = label(m.title, "PageTitle", wrap=True)
+        tl.setMinimumWidth(120)
+        title_row = hbox(tl, "stretch",
                          icon_button("edit", "Rename meeting", lambda: self._rename(m)),
                          icon_button("people", "Name speakers", lambda: self._name_speakers(m, labels)),
                          icon_button("export", "Export", lambda: self._export_menu(m)),

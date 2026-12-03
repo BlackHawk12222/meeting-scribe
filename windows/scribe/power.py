@@ -97,8 +97,13 @@ class LidAction:
         return m.group(0).lower() if m else None
 
     def query(self, scheme: str = "SCHEME_CURRENT") -> tuple[int, int] | None:
-        code, out = self.run(["/query", scheme, SUB_BUTTONS, LIDACTION])
-        return parse_query(out) if code == 0 else None
+        # /query skips settings marked hidden (the lid action is hidden on PCs without a lid); /qh shows them
+        for verb in ("/query", "/qh"):
+            code, out = self.run([verb, scheme, SUB_BUTTONS, LIDACTION])
+            v = parse_query(out) if code == 0 else None
+            if v is not None:
+                return v
+        return None
 
     def _set(self, scheme: str, ac: int, dc: int) -> bool:
         ok = True

@@ -16,7 +16,9 @@ folder. **It never needs administrator rights** (see "No admin, ever" below).
 | History + stats | SQLite in `%LOCALAPPDATA%\Scribe\scribe.db`: words this week, streak, words per minute, 26-week heatmap, Where you talk. Optional: keep counts only, no text. |
 | Meetings | Microphone + system audio (WASAPI loopback via soundcard, no driver), speaker labels (diarization in scribe/engine.py on onnxruntime: pyannote segmentation 3.0 + NeMo TitaNet small), transcript, notes by rules (summary, outline, action items with owners, decisions), search, Markdown/PDF export, name speakers, re-run with a speaker count, import a WAV. Consent reminder when recording starts. |
 | Main window | Home, History, Meetings, Dictionary, Settings, Credits & licenses; light/dark (follows Windows or forced) |
-| Updates | Checks GitHub releases tagged `windows-*`, downloads to `%LOCALAPPDATA%\Scribe\updates`, SHA-256 checked, swapped on restart by a cmd script running as the user |
+| Updates | Terminal install (0.3.0+): over the air. At start and every 4 hours Scribe reads the `windows` branch's commit and the `__version__` at that commit, shows "Update ready", and (Settings › Updates › Install updates automatically, on by default) pip-reinstalls itself into its own venv from that commit's zip and restarts, never during a dictation or meeting (`scribe/ota.py`). Scribe.exe build: GitHub releases tagged `windows-*`, swapped on restart by a cmd script running as the user |
+| Lid closed | Settings › Dictation › "Keep listening with the lid closed" (on): while Scribe runs the power plan's lid-close action is "Do nothing" (powercfg, per user, originals saved in `lid-original.json` and put back on quit / when turned off); `SetThreadExecutionState` keeps the PC awake while recording (`scribe/power.py`) |
+| Look | Poster A (Mac 0.8.7 DESIGN.md): Inter 4.1 bundled (SIL OFL), indigo/coral/green/black tiles, hairlines, 68 px rail, Home, History, Meetings, Dictionary, Profile, Settings, light and dark |
 | Package | PyInstaller one-folder build: `Scribe-Windows.zip` (portable) and `Scribe-Windows-Setup.exe` (per-user Inno Setup). Unsigned. |
 
 ## No admin, ever

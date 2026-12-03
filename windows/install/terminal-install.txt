@@ -89,7 +89,7 @@ try {
   & $vpy -m scribe_win --make-shortcut | Out-Null
 }
 if (-not (Test-Path $lnk)) { throw 'Could not make the Start menu shortcut.' }
-Write-Host "Done: Scribe $(& $vpy -m scribe_win --version) is in your Start menu. It updates itself from now on."
+Write-Host "Done: Scribe $(& $vpy -I -m scribe_win --version) is in your Start menu. It updates itself from now on."
 if (-not $env:SCRIBE_NO_LAUNCH) { Start-Process "$venv\Scripts\pythonw.exe" -ArgumentList '-m', 'scribe_win' -WorkingDirectory $dir }
 }
 ==== END INSTALL ====

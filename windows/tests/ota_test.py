@@ -57,6 +57,8 @@ def main() -> int:
 
     work = Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
+    # Not from windows/: `python -m scribe_win` there would import the checkout instead of the venv's copy.
+    os.chdir(work)
     r: dict = {"new_version": new_version, "old_version": "0.0.9"}
     old_zip, new_zip = work / "old.zip", work / "new.zip"
     make_zip(old_zip, "0.0.9")
@@ -89,7 +91,8 @@ def main() -> int:
     r["update_now_exit"] = p.returncode
     r["update_now"] = json.loads((work / "now.json").read_text(encoding="utf-8")) if (work / "now.json").exists() else None
     res = appdata / "Scribe" / "updates" / "update-result.json"
-    while time.time() - t0 < 900 and not res.exists():
+    started = bool(r["update_now"] and r["update_now"].get("result_file"))
+    while started and time.time() - t0 < 600 and not res.exists():
         time.sleep(3)
     r["helper_result"] = json.loads(res.read_text(encoding="utf-8")) if res.exists() else None
     r["helper_seconds"] = round(time.time() - t0, 1)

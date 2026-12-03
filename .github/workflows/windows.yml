@@ -377,7 +377,7 @@ jobs:
           $env:PSModulePath = $savedPath
           if (Test-Path $oldlog) { Copy-Item $oldlog ci-out\paste-old-install.log; Get-Content $oldlog -Tail 15 }
           $venv = Join-Path $env:LOCALAPPDATA "Scribe\venv"
-          $pre = [ordered]@{ old_terminal_exit = $oldcode; old_terminal_version = "$(& "$venv\Scripts\python.exe" -m scribe_win --version)" }
+          $pre = [ordered]@{ old_terminal_exit = $oldcode; old_terminal_version = "$(& "$venv\Scripts\python.exe" -I -m scribe_win --version)" }
           $setup = (Resolve-Path Scribe-Windows-Setup.exe).Path
           & $env:CIPY tests\run_limited.py --timeout 300 -- $setup /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/TASKS=desktopicon,startup"
           $pre.old_setup_exit = $LASTEXITCODE
@@ -410,7 +410,7 @@ jobs:
           $res = [ordered]@{ exit = $code; python_per_user = (Test-Path $py); venv = (Test-Path "$venv\Scripts\pythonw.exe"); shortcut = (Test-Path $lnk) }
           if ($res.shortcut) { $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $res.shortcut_target = $sc.TargetPath; $res.shortcut_args = $sc.Arguments }
           if (Test-Path $py) { $ps = Get-AuthenticodeSignature $py; $res.python_signature = "$($ps.Status) $($ps.SignerCertificate.Subject)" }
-          $res.version = "$(& "$venv\Scripts\python.exe" -m scribe_win --version)"
+          $res.version = "$(& "$venv\Scripts\python.exe" -I -m scribe_win --version)"
           $res.old_setup_gone = -not (Test-Path $oldDir) -and -not (Test-Path $uk)
           $res.desktop_lnk_gone = -not (Test-Path "$desk\Scribe.lnk")
           $res.run_value_after = "$((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Scribe)"
@@ -447,6 +447,8 @@ jobs:
           $lm = Join-Path $env:USERPROFILE "scribe-loaded-modules.json"
           $models = (Resolve-Path models).Path; $spk = (Resolve-Path speaker-models).Path
           $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          # the limited test user must be able to read the model files (Users group, read + execute, inherited)
+          foreach ($d in $models, $spk, (Split-Path $wav)) { icacls $d /grant "*S-1-5-32-545:(OI)(CI)RX" /T /Q | Out-Null }
           & $env:CIPY tests\run_limited.py --timeout 300 -- "$venv\Scripts\python.exe" (Resolve-Path tests\loaded_modules.py).Path $lm --models $models --speaker-models $spk --wav $wav
           $lcode = $LASTEXITCODE
           if (-not (Test-Path $lm)) { throw "loaded-modules check wrote nothing ($lcode)" }
