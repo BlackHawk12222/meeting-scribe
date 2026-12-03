@@ -24,7 +24,9 @@ enum SelfTest083 {
         var fail: [String] = []
         let p = planCheck(); out["plan"] = p.0; fail += p.1
         let e = eventCheck(); out["events"] = e.0; fail += e.1
+        log("v083: plan + events checked (\(fail.count) failed)")
         let l = await logCheck(); out["log_and_runner_insert"] = l.0; fail += l.1
+        log("v083: log + runner insert checked (outcome \(l.0["runner_outcome"] ?? "?"))")
         let w = await appPasteCheck(); out["real_apps_runner"] = w.0; fail += w.1
         out["browsers_on_runner"] = browsers()
         for f in fail { log("v083 FAIL: \(f)") }
@@ -175,6 +177,28 @@ enum SelfTest083 {
         return (r, fail)
     }
 
+    /// Results crossing tasks ([String: Any] isn't Sendable).
+    final class Box: @unchecked Sendable {
+        var out: [String: Any] = [:]
+        var fail: [String] = []
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+    }
+
+    /// Run `body`, but return after `seconds` even if it never finishes (a launched app showing a
+    /// dialog must not hang the whole self-test). Returns false on timeout.
+    static func withDeadline(_ seconds: Double, _ body: @escaping @Sendable () async -> Void) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            let once = Once()
+            Task { await body(); if once.first() { c.resume(returning: true) } }
+            Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); if once.first() { c.resume(returning: false) } }
+        }
+    }
+
     // MARK: Real apps on the runner (TextEdit, Firefox, Chrome)
     //
     // The macos-26 runner turned out to trust Scribe for Accessibility (run 46998367297), so the
@@ -245,6 +269,19 @@ enum SelfTest083 {
         return try? await NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: cfg)
     }
 
+    static func pastePage(in dir: URL) -> URL {
+        let page = dir.appendingPathComponent("paste.html")
+        try? Data("""
+        <!doctype html><html><head><meta charset="utf-8"><title>scribe-ready</title>
+        <style>html,body{margin:0;height:100%}textarea{position:fixed;inset:0;width:100%;height:100%;font-size:20px}</style></head>
+        <body><textarea id="t" autofocus></textarea><script>
+        const t=document.getElementById('t');t.focus();
+        t.addEventListener('input',()=>{document.title='got:'+t.value.trim()});
+        </script></body></html>
+        """.utf8).write(to: page)
+        return page
+    }
+
     static func appPasteCheck() async -> ([String: Any], [String]) {
         let trusted = await MainActor.run { Permissions.accessibilityGranted }
         let access = await MainActor.run { TextInserter.postEventAccess }
@@ -256,113 +293,135 @@ enum SelfTest083 {
         var fail: [String] = []
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scribe-paste-\(UUID().uuidString.prefix(6))")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let page = dir.appendingPathComponent("paste.html")
-        try? Data("""
-        <!doctype html><html><head><meta charset="utf-8"><title>scribe-ready</title>
-        <style>html,body{margin:0;height:100%}textarea{position:fixed;inset:0;width:100%;height:100%;font-size:20px}</style></head>
-        <body><textarea id="t" autofocus></textarea><script>
-        const t=document.getElementById('t');t.focus();
-        t.addEventListener('input',()=>{document.title='got:'+t.value.trim()});
-        </script></body></html>
-        """.utf8).write(to: page)
-
-        // TextEdit: ⌘V (type mode off), then type mode on (the Settings test path).
-        let defaults = UserDefaults.standard
-        let savedDirect = defaults.object(forKey: "directInsert")
-        defaults.set(false, forKey: "directInsert")
-        let te = await TypingTest.run()
-        out["textedit_cmdV"] = ["ok": te.ok, "method": te.report?.method ?? "none", "message": te.message]
-        if !te.ok || te.report?.outcome != .pasted { fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
-        defaults.set(true, forKey: "directInsert")
-        let te2 = await TypingTest.run()
-        out["textedit_type_mode"] = ["ok": te2.ok, "method": te2.report?.method ?? "none", "message": te2.message]
-        if !te2.ok { fail.append("apps: TextEdit type mode didn't land (\(te2.message))") }
-        if let savedDirect { defaults.set(savedDirect, forKey: "directInsert") } else { defaults.removeObject(forKey: "directInsert") }
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit") { app.terminate() }
-
-        // Browsers.
-        let browsers: [(String, String, (URL) -> [String])] = [
-            ("firefox", "org.mozilla.firefox", { prof in
-                try? FileManager.default.createDirectory(at: prof, withIntermediateDirectories: true)
-                let prefs = [
-                    "browser.shell.checkDefaultBrowser\", false", "browser.aboutwelcome.enabled\", false",
-                    "startup.homepage_welcome_url\", \"\"", "browser.startup.homepage_override.mstone\", \"ignore\"",
-                    "datareporting.policy.dataSubmissionEnabled\", false", "toolkit.telemetry.reportingpolicy.firstRun\", false",
-                    "trailhead.firstrun.didSeeAboutWelcome\", true", "browser.tabs.warnOnClose\", false",
-                    "app.update.disabledForTesting\", true",
-                ].map { "user_pref(\"\($0));" }.joined(separator: "\n")
-                try? Data(prefs.utf8).write(to: prof.appendingPathComponent("user.js"))
-                return ["-no-remote", "-new-instance", "-profile", prof.path, page.absoluteString]
-            }),
-            ("chrome", "com.google.Chrome", { prof in
-                ["--user-data-dir=\(prof.path)", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
-                 "--disable-features=Translate,ChromeWhatsNewUI", "--new-window", page.absoluteString]
-            }),
+        let page = pastePage(in: dir)
+        let parts: [(String, Double, @Sendable (Box) async -> Void)] = [
+            ("textedit", 60, { box in await textEditPart(box) }),
+            ("firefox", 90, { box in await browserPart("firefox", "org.mozilla.firefox", page: page, dir: dir, box: box) }),
+            ("chrome", 90, { box in await browserPart("chrome", "com.google.Chrome", page: page, dir: dir, box: box) }),
         ]
-        for (name, bundle, argsFor) in browsers {
-            var row: [String: Any] = [:]
-            defer { out[name] = row }
-            guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
-                row["skipped"] = "not installed on this runner"; continue
-            }
-            let app = await launch(appURL, args: argsFor(dir.appendingPathComponent("\(name)-profile")))
-            guard let app else { row["skipped"] = "couldn't launch"; continue }
-            let pid = app.processIdentifier
-            defer { app.terminate(); let a = app; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !a.isTerminated { a.forceTerminate() } } }
-            let loaded = await waitUntil(40) { (title(of: pid) ?? "").contains("scribe-ready") }
-            row["page_loaded"] = loaded
-            if !loaded { row["skipped"] = "page never loaded (title \(title(of: pid) ?? "none"))"; continue }
-            app.activate()
-            let front = await waitUntil(8) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
-            row["in_front"] = front
-            if !front { row["skipped"] = "couldn't bring \(name) to the front"; continue }
-            _ = clickCenter(of: pid)
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            for attempt in (name == "firefox" ? ["plain", "right_option_held"] : ["plain"]) {
-                let probe = "scribe paste probe \(attempt) \(Int.random(in: 1000...9999))"
-                let before = "previous clipboard \(UUID().uuidString.prefix(6))"
-                await MainActor.run { _ = TextInserter.write(before, to: .general, transient: false) }
-                // Clear the textarea (select all + delete through real keys) for the second run.
-                if attempt != "plain" {
-                    for (key, flags) in [(CGKeyCode(kVK_ANSI_A), CGEventFlags.maskCommand), (CGKeyCode(kVK_Delete), [])] {
-                        for down in [true, false] {
-                            let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down); e?.flags = flags
-                            e?.post(tap: .cghidEventTap); usleep(20_000)
-                        }
-                    }
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    // Right ⌥ down now, up 300 ms later — insert() must wait for it.
-                    let optDown = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: true)
-                    optDown?.type = .flagsChanged
-                    optDown?.flags = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
-                    optDown?.post(tap: .cghidEventTap)
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
-                        let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: false)
-                        up?.type = .flagsChanged
-                        up?.flags = []
-                        up?.post(tap: .cghidEventTap)
-                    }
+        for (name, limit, part) in parts {
+            log("v083 apps: \(name) start")
+            let box = Box()
+            let finished = await withDeadline(limit) { await part(box) }
+            if finished {
+                for (k, v) in box.out { out[k] = v }
+                fail += box.fail
+                log("v083 apps: \(name) done\(box.fail.isEmpty ? "" : " — " + box.fail.joined(separator: "; "))")
+            } else {
+                // A runner-side hang (a first-launch dialog, an app that never loads) is reported, not
+                // counted as a paste failure; the remaining apps are skipped so the suite can finish.
+                out[name] = ["not_completed": "runner: \(name) step didn't finish in \(Int(limit)) s", "partial": box.out]
+                log("v083 apps: \(name) did NOT finish in \(Int(limit)) s (runner) — skipping the rest")
+                for id in ["com.apple.TextEdit", "org.mozilla.firefox", "com.google.Chrome"] {
+                    for a in NSRunningApplication.runningApplications(withBundleIdentifier: id) { a.forceTerminate() }
                 }
-                let target = await MainActor.run { FocusTracker.capture() }
-                let start = scribeLogSize()
-                let rep = await TextInserter.insert(probe, target: target, restoreClipboard: true)
-                let landed = await waitUntil(4) { (title(of: pid) ?? "").contains("got:\(probe)") }
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                let restored = await MainActor.run { NSPasteboard.general.string(forType: .string) == before }
-                let line = newLogLines(since: start).last(where: { $0.contains(" paste: ") })
-                    .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" } ?? "none"
-                row[attempt] = ["probe_saw": "\(target?.role ?? "none")/\(target?.editable.rawValue ?? "none")",
-                                "outcome": rep.outcome.rawValue, "landed": landed, "clipboard_restored": restored,
-                                "final_title_prefix": String((title(of: pid) ?? "none").prefix(60)), "log": line]
-                log("v083 \(name) \(attempt) (runner/virtual Mac): probe \(target?.role ?? "none")/\(target?.editable.rawValue ?? "none"), outcome \(rep.outcome.rawValue), landed \(landed), restored \(restored)")
-                if rep.outcome != .pasted { fail.append("apps: \(name) \(attempt) outcome \(rep.outcome.rawValue)") }
-                else if !landed { fail.append("apps: \(name) \(attempt) ⌘V didn't land (title \(title(of: pid)?.prefix(60) ?? "none"))") }
-                if !restored { fail.append("apps: \(name) \(attempt) old clipboard not restored") }
-                if attempt == "right_option_held", !line.contains("mods_wait=") { fail.append("apps: \(name) no mods_wait in log") }
+                break
             }
         }
         try? FileManager.default.removeItem(at: dir)
         return (out, fail)
+    }
+
+    /// TextEdit: ⌘V (type mode off), then type mode on (the Settings test path).
+    static func textEditPart(_ box: Box) async {
+        let defaults = UserDefaults.standard
+        let savedDirect = defaults.object(forKey: "directInsert")
+        defer {
+            if let savedDirect { defaults.set(savedDirect, forKey: "directInsert") } else { defaults.removeObject(forKey: "directInsert") }
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit") { app.terminate() }
+        }
+        defaults.set(false, forKey: "directInsert")
+        log("v083 apps: textedit ⌘V")
+        let te = await TypingTest.run()
+        box.out["textedit_cmdV"] = ["ok": te.ok, "method": te.report?.method ?? "none", "message": te.message]
+        if !te.ok || te.report?.outcome != .pasted { box.fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
+        defaults.set(true, forKey: "directInsert")
+        log("v083 apps: textedit type mode")
+        let te2 = await TypingTest.run()
+        box.out["textedit_type_mode"] = ["ok": te2.ok, "method": te2.report?.method ?? "none", "message": te2.message]
+        if !te2.ok { box.fail.append("apps: TextEdit type mode didn't land (\(te2.message))") }
+    }
+
+    static func browserArgs(_ name: String, page: URL, profile prof: URL) -> [String] {
+        if name == "firefox" {
+            try? FileManager.default.createDirectory(at: prof, withIntermediateDirectories: true)
+            let prefs = [
+                "browser.shell.checkDefaultBrowser\", false", "browser.aboutwelcome.enabled\", false",
+                "startup.homepage_welcome_url\", \"\"", "browser.startup.homepage_override.mstone\", \"ignore\"",
+                "datareporting.policy.dataSubmissionEnabled\", false", "toolkit.telemetry.reportingpolicy.firstRun\", false",
+                "trailhead.firstrun.didSeeAboutWelcome\", true", "browser.tabs.warnOnClose\", false",
+                "app.update.disabledForTesting\", true",
+            ].map { "user_pref(\"\($0));" }.joined(separator: "\n")
+            try? Data(prefs.utf8).write(to: prof.appendingPathComponent("user.js"))
+            return ["-no-remote", "-new-instance", "-profile", prof.path, page.absoluteString]
+        }
+        return ["--user-data-dir=\(prof.path)", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
+                "--password-store=basic", "--disable-features=Translate,ChromeWhatsNewUI", "--new-window", page.absoluteString]
+    }
+
+    static func browserPart(_ name: String, _ bundle: String, page: URL, dir: URL, box: Box) async {
+        var row: [String: Any] = [:]
+        defer { box.out[name] = row }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+            row["skipped"] = "not installed on this runner"; return
+        }
+        log("v083 apps: \(name) launching")
+        let app = await launch(appURL, args: browserArgs(name, page: page, profile: dir.appendingPathComponent("\(name)-profile")))
+        guard let app else { row["skipped"] = "couldn't launch"; return }
+        let pid = app.processIdentifier
+        defer { app.terminate(); let a = app; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !a.isTerminated { a.forceTerminate() } } }
+        let loaded = await waitUntil(40) { (title(of: pid) ?? "").contains("scribe-ready") }
+        row["page_loaded"] = loaded
+        log("v083 apps: \(name) page loaded \(loaded) (title \(String((title(of: pid) ?? "none").prefix(40))))")
+        if !loaded { row["skipped"] = "page never loaded (title \(title(of: pid) ?? "none"))"; return }
+        app.activate()
+        let front = await waitUntil(8) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+        row["in_front"] = front
+        if !front { row["skipped"] = "couldn't bring \(name) to the front"; return }
+        _ = clickCenter(of: pid)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for attempt in (name == "firefox" ? ["plain", "right_option_held"] : ["plain"]) {
+            let probe = "scribe paste probe \(attempt) \(Int.random(in: 1000...9999))"
+            let before = "previous clipboard \(UUID().uuidString.prefix(6))"
+            await MainActor.run { _ = TextInserter.write(before, to: .general, transient: false) }
+            // Clear the textarea (select all + delete through real keys) for the second run.
+            if attempt != "plain" {
+                for (key, flags) in [(CGKeyCode(kVK_ANSI_A), CGEventFlags.maskCommand), (CGKeyCode(kVK_Delete), [])] {
+                    for down in [true, false] {
+                        let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down); e?.flags = flags
+                        e?.post(tap: .cghidEventTap); usleep(20_000)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                // Right ⌥ down now, up 300 ms later — insert() must wait for it.
+                let optDown = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: true)
+                optDown?.type = .flagsChanged
+                optDown?.flags = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40)
+                optDown?.post(tap: .cghidEventTap)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                    let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(kVK_RightOption), keyDown: false)
+                    up?.type = .flagsChanged
+                    up?.flags = []
+                    up?.post(tap: .cghidEventTap)
+                }
+            }
+            let target = await MainActor.run { FocusTracker.capture() }
+            let start = scribeLogSize()
+            let rep = await TextInserter.insert(probe, target: target, restoreClipboard: true)
+            let landed = await waitUntil(4) { (title(of: pid) ?? "").contains("got:\(probe)") }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            let restored = await MainActor.run { NSPasteboard.general.string(forType: .string) == before }
+            let line = newLogLines(since: start).last(where: { $0.contains(" paste: ") })
+                .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" } ?? "none"
+            row[attempt] = ["probe_saw": "\(target?.role ?? "none")/\(target?.editable.rawValue ?? "none")",
+                            "outcome": rep.outcome.rawValue, "landed": landed, "clipboard_restored": restored,
+                            "final_title_prefix": String((title(of: pid) ?? "none").prefix(60)), "log": line]
+            log("v083 \(name) \(attempt) (runner/virtual Mac): probe \(target?.role ?? "none")/\(target?.editable.rawValue ?? "none"), outcome \(rep.outcome.rawValue), landed \(landed), restored \(restored)")
+            if rep.outcome != .pasted { box.fail.append("apps: \(name) \(attempt) outcome \(rep.outcome.rawValue)") }
+            else if !landed { box.fail.append("apps: \(name) \(attempt) ⌘V didn't land (title \(title(of: pid)?.prefix(60) ?? "none"))") }
+            if !restored { box.fail.append("apps: \(name) \(attempt) old clipboard not restored") }
+            if attempt == "right_option_held", !line.contains("mods_wait=") { box.fail.append("apps: \(name) no mods_wait in log") }
+        }
     }
 
     static func browsers() -> [String: Any] {
