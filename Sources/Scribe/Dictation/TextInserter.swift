@@ -268,6 +268,7 @@ enum TextInserter {
             guard put() else { return PasteInfo(outcome: .copiedOnly, modifierWaitMs: waited) }
         }
         let pastedChange = pb.changeCount
+        let pressed = Date()             // read= is measured from the ⌘V key going down
         await pressCommandV(pid: pid)
 
         var restoreMs: Int?
@@ -276,7 +277,6 @@ enum TextInserter {
             let restore = saved
             let delay = restoreDelayMs(bundleID: bundleID)
             restoreMs = delay
-            let pressed = Date()
             if let provider {
                 // Old clipboard back after `delay` if the app has read the text by then, else as
                 // soon as it does (+150 ms to finish its paste). Nobody read it in 3 s → the ⌘V

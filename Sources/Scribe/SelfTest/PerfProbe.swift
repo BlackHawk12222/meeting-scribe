@@ -136,6 +136,28 @@ enum PerfProbe {
         let name = "meeting_perf.wav"
         try? FileManager.default.copyItem(at: wav, to: s.audioFolder.appendingPathComponent(name))
         let m = s.addMeeting(audioURL: s.audioFolder.appendingPathComponent(name), duration: 0, title: "Perf probe")
+        // Dictation (the bundled 16 s clip, straight through the dictation engine) with nothing
+        // else going on, then twice while the meeting processes.
+        var clip: [Float] = []
+        if let url = Bundle.main.url(forResource: "dictation_sample", withExtension: "wav") {
+            clip = await Task.detached { (try? SpeechEngine.loadSamples(url)) ?? [] }.value
+        }
+        let sample = clip
+        @Sendable func dictationMs() async -> Double? {
+            guard !sample.isEmpty else { return nil }
+            let t = CACurrentMediaTime()
+            guard (try? await SpeechEngine.shared.dictate(samples: sample)) != nil else { return nil }
+            return ((CACurrentMediaTime() - t) * 10000).rounded() / 10
+        }
+        var idleDictation: [Double] = []
+        for _ in 0..<2 { if let v = await dictationMs() { idleDictation.append(v) } }
+        r["dictation_16s_clip_ms_idle"] = idleDictation
+        let during = Task.detached { () -> [Double] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            var xs: [Double] = []
+            for _ in 0..<2 { if let v = await dictationMs() { xs.append(v) } }
+            return xs
+        }
         let beat = Beat()
         let hops = Task.detached(priority: .userInitiated) { () -> [Double] in
             var xs: [Double] = []
@@ -155,6 +177,7 @@ enum PerfProbe {
         let gaps = beat.stop().map { max(0, $0 - 10) }
         hops.cancel()
         let hopTimes = await hops.value
+        r["dictation_16s_clip_ms_during_processing"] = await during.value
         let u1 = usage()
         let done = s.meetings.first { $0.id == m.id }
         r["audio_seconds"] = done.map { ($0.duration * 10).rounded() / 10 } ?? 0
