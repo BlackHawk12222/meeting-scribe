@@ -268,6 +268,7 @@ actor SpeechEngine {
             await prewarm(skipAsr: someoneWaiting)
         }
         resumeDictationWaiters()
+        lastDictationActivity = Date()
         if changed && !tachysLaunchLogged {        // once per process: the launch, not a later model switch
         tachysLaunchLogged = true
         TachysEngine.record(launchReadyMs: Date().timeIntervalSince(TachysEngine.processStart) * 1000)
@@ -305,6 +306,31 @@ actor SpeechEngine {
         }
     }
     private func rewarmDone() { rewarming = false; lastDictationModelUse = Date() }
+
+    // MARK: Background work waits for a quiet moment (0.8.7)
+
+    /// Last sign of dictation: models ready, a press, live audio, a dictation starting or ending.
+    private var lastDictationActivity = Date()
+    private var dictationsRunning = 0
+    /// Background model work (vocabulary helper, speaker models, meeting warm-up) starts only after
+    /// dictation has been quiet this long. Runner (virtual Mac): the first 3 s dictation right after
+    /// launch took 890-1037 ms (ASR) while that work loaded at the same time, vs 350-466 ms after.
+    static let backgroundQuietSeconds: TimeInterval = 3
+    /// …but never waits longer than this in total (hands-free dictation can run for minutes).
+    static let backgroundMaxWaitSeconds: TimeInterval = 30
+
+    func noteDictationActivity() { lastDictationActivity = Date() }
+
+    /// Returns once dictation has been quiet for `backgroundQuietSeconds` (or after the max wait).
+    func waitForDictationQuiet() async {
+        let start = Date()
+        while Date().timeIntervalSince(start) < Self.backgroundMaxWaitSeconds {
+            let quiet = Date().timeIntervalSince(lastDictationActivity)
+            if dictationsRunning == 0, quiet >= Self.backgroundQuietSeconds { return }
+            let wait = max(0.1, Self.backgroundQuietSeconds - quiet)
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+        }
+    }
     private static let cachedWarmupAudio: [Float] = warmupAudio()
 
     // MARK: Waiting for the models (a dictation that started while they were loading)
@@ -407,6 +433,7 @@ actor SpeechEngine {
     private var liveEarlyEnabled = true
 
     func liveVadStart(session: UUID? = nil, earlyParts: Bool = true, rewarm: Bool = false) {
+        lastDictationActivity = Date()
         if rewarm { rewarmIfIdle() }
         liveEarlyEnabled = earlyParts
         liveConfig = Self.segmentation()
@@ -437,6 +464,7 @@ actor SpeechEngine {
     /// Feed microphone audio (16 kHz mono) as it's recorded.
     func liveVadFeed(_ samples: [Float]) async {
         guard liveActive else { return }
+        lastDictationActivity = Date()
         livePending += samples
         liveAudio += samples
         guard !liveDraining else { return }        // another call is already working through the queue
@@ -563,7 +591,13 @@ actor SpeechEngine {
         var samples = rawSamples        // Tachys may end it 0.4 s after the last voice (below)
         let resolvedAsr = asrOverride ?? dictationAsr
         guard external != nil || resolvedAsr != nil else { throw EngineError.notReady }
-        defer { if external == nil { lastDictationModelUse = Date() } }
+        dictationsRunning += 1
+        lastDictationActivity = Date()
+        defer {
+            if external == nil { lastDictationModelUse = Date() }
+            dictationsRunning -= 1
+            lastDictationActivity = Date()
+        }
         // Live state from a different recording must never be used for this one.
         let live = requestedLive && (session == nil || session == liveSession)
         let audioSeconds = Double(samples.count) / 16_000

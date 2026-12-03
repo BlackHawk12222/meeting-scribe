@@ -6,6 +6,7 @@ import SwiftUI
 enum SelfTest080 {
     static func run() async -> ([String: Any], [String]) {
         var (report, failures) = realNoiseChecks()
+        SelfTest.mark("v080: real-noise checks done")
         let enrolled: [[Float]] = [[1, 0]]
         let own = DictationVoiceFilter.Chunk(start: 0, audio: [Float](repeating: 1, count: 24_000))
         let other = DictationVoiceFilter.Chunk(start: 32_000, audio: [Float](repeating: 1, count: 24_000))
@@ -34,6 +35,7 @@ enum SelfTest080 {
             do { report["nearby_talker"] = try await NearbyTalkerBench.run(libriDir: dir) }
             catch { failures.append("Nearby-talker benchmark failed: \(error.localizedDescription)") }
         }
+        SelfTest.mark("v080: nearby-talker done")
         let builtIn = MicDevice(id: 1, uid: "builtin", name: "Built-in", transport: kAudioDeviceTransportTypeBuiltIn)
         let usb = MicDevice(id: 2, uid: "usb", name: "USB", transport: kAudioDeviceTransportTypeUSB)
         let bluetooth = MicDevice(id: 3, uid: "bt", name: "Bluetooth", transport: kAudioDeviceTransportTypeBluetooth)

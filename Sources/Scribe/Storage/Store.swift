@@ -163,8 +163,14 @@ final class Store: ObservableObject {
             modelProgress = nil
             engineStatus = "Ready"
             Task(priority: .utility) {
+                // 0.8.7: each step waits for a quiet moment in dictation, so a press right after
+                // launch doesn't share the Mac with model loading (a meeting that needs the
+                // speaker models still loads them at once: process() doesn't wait).
+                await SpeechEngine.shared.waitForDictationQuiet()
                 await self.prepareVocabularyBoost()
+                await SpeechEngine.shared.waitForDictationQuiet()
                 _ = await self.prepareMeetingModels()
+                await SpeechEngine.shared.waitForDictationQuiet()
                 await SpeechEngine.shared.prewarmMeetings()
             }
             Task.detached(priority: .utility) { Vocabulary.preload() }
