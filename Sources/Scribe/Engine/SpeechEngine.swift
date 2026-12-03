@@ -855,6 +855,7 @@ actor SpeechEngine {
         let names = ModelNames.ASR.self
         let encoderURL = dir.appendingPathComponent(names.encoderFile)
         if await hasEncoderLadder(encoderURL) { return try await serial("encoder has window functions") }
+        SelfTest.mark("parakeet load: encoder function names read")
         let parts: [(String, MLComputeUnits)] = [
             (names.preprocessorFile, .cpuOnly),
             (names.encoderFile, encUnits),

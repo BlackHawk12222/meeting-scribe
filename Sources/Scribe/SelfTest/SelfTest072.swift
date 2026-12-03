@@ -430,12 +430,14 @@ enum SelfTest072 {
                 var t = Date()
                 let s = try await SpeechEngine.loadParakeet(model, configuration: config, encoderUnits: nil, parallel: false)
                 ser.append(ms(Date().timeIntervalSince(t)))
-                if i == 0 { textSer = try await text(s.0) }
+                SelfTest.mark("reload \(i): serial load done")
+                if i == 0 { textSer = try await text(s.0); SelfTest.mark("reload \(i): serial text done") }
                 t = Date()
                 let p = try await SpeechEngine.loadParakeet(model, configuration: config, encoderUnits: nil, parallel: true)
                 par.append(ms(Date().timeIntervalSince(t)))
                 modePar = p.1
-                if i == 0 { textPar = try await text(p.0) }
+                SelfTest.mark("reload \(i): parallel load done")
+                if i == 0 { textPar = try await text(p.0); SelfTest.mark("reload \(i): parallel text done") }
             }
             r["parakeet_load"] = ["serial_fluidaudio_ms": ser, "parallel_tachys_ms": par, "parallel_mode": modePar,
                                   "same_text": textPar == textSer, "text_parallel": textPar, "text_serial": textSer] as [String: Any]

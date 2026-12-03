@@ -49,13 +49,17 @@ enum NearbyTalkerBench {
         guard voice.count == 1, let vector = voice.first, vector.contains(where: { $0.isFinite && $0 != 0 }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        SelfTest.mark("nearby: enrollment embedded")
         try await SpeechEngine.shared.prepareDictation(model: .english, prewarm: false) { _, _ in }
+        SelfTest.mark("nearby: dictation prepared")
         var rows: [String: Any] = ["background_relative_db": -8]
         for (condition, start) in [("separate_turn", primary.count + 24_000),
                                    ("partial_overlap", max(0, primary.count - 16_000))] {
             let audio = mix(primary: primary, background: background, backgroundStart: start)
             let off = try await SpeechEngine.shared.dictate(samples: audio)
+            SelfTest.mark("nearby \(condition): plain dictation done")
             let on = try await SpeechEngine.shared.dictate(samples: audio, enrolledVoice: voice)
+            SelfTest.mark("nearby \(condition): voice-filtered dictation done")
             rows[condition] = [
                 "off": score(primary: primaryRef, background: backgroundRef, hypothesis: off.text),
                 "on": score(primary: primaryRef, background: backgroundRef, hypothesis: on.text),
