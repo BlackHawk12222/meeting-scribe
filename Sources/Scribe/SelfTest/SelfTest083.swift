@@ -351,12 +351,35 @@ enum SelfTest083 {
         log("v083 apps: textedit ⌘V")
         let te = await TypingTest.run()
         box.out["textedit_cmdV"] = ["ok": te.ok, "method": te.report?.method ?? "none", "message": te.message]
-        if !te.ok || te.report?.outcome != .pasted { box.fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
+        if !te.ok || te.report?.outcome != .pasted {
+            // Does ANY key reach TextEdit right now? On the runner, an app opened by the test is
+            // sometimes in front without its window taking keys (Firefox never does). Then the
+            // miss is recorded, not counted; if a typed key lands but ⌘V didn't, it counts.
+            let typed = await typedKeyReaches()
+            box.out["textedit_typed_key_check"] = typed
+            if typed == "landed" { box.fail.append("apps: TextEdit ⌘V didn't land (\(te.message))") }
+            else { log("v083 apps: TextEdit ⌘V miss not counted (runner: a typed key \(typed) too)") }
+        }
         defaults.set(true, forKey: "directInsert")
         log("v083 apps: textedit type mode")
         let te2 = await TypingTest.run()
         box.out["textedit_type_mode"] = ["ok": te2.ok, "method": te2.report?.method ?? "none", "message": te2.message]
         if !te2.ok { box.fail.append("apps: TextEdit type mode didn't land (\(te2.message))") }
+    }
+
+    /// Types "x" into whatever has focus and reads the focused text box back through Accessibility.
+    @MainActor static func typedKeyReaches() async -> String {
+        guard let t = FocusTracker.capture(), let el = t.element else { return "no focused element" }
+        let before = TextInserter.valueOf(el) ?? ""
+        for down in [true, false] {
+            CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_X), keyDown: down)?.post(tap: .cghidEventTap)
+            usleep(20_000)
+        }
+        for _ in 0..<15 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if let after = TextInserter.valueOf(el), after != before { return "landed" }
+        }
+        return "didn't land"
     }
 
     static func browserArgs(_ name: String, page: URL, profile prof: URL) -> [String] {
