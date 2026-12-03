@@ -163,12 +163,16 @@ final class LiveTranscript: ObservableObject {
             if Task.isCancelled { break }
             let held = buffer.heldBytes
             await MainActor.run { if held > self.stats.peakHeldBytes { self.stats.peakHeldBytes = held } }
-            guard buffer.pending >= Self.chunkSamples else { continue }
-            // Dictation wins: wait (the audio keeps waiting in the capped buffer).
+            // Dictation wins: while it runs no chunk starts (checked every tick, so the page shows
+            // "Paused for dictation" at once); the audio keeps waiting in the capped buffer.
             if await MainActor.run(body: { self.dictationBusy() }) {
                 await MainActor.run { self.stats.skippedForDictation += 1; self.status = .pausedForDictation }
                 continue
             }
+            if await MainActor.run(body: { self.status == .pausedForDictation }) {
+                await MainActor.run { self.status = .listening }
+            }
+            guard buffer.pending >= Self.chunkSamples else { continue }
             let fresh = buffer.take(max: Self.chunkSamples)
             let audio = tail + fresh
             tail = Array(fresh.suffix(Self.overlapSamples))

@@ -138,15 +138,15 @@ enum SelfTest0901 {
         var i = 0
         var busySpan: (Double, Double)?
         let total = Double(samples.count) / 16_000
-        // Simulated dictation from 20 s to 26 s of audio (only when a flag is given).
+        // Simulated dictation from 16 s to 25 s of audio (covers the 18 s chunk boundary) (only when a flag is given).
         while i < samples.count {
             let n = min(block, samples.count - i)
             samples[i..<(i + n)].withUnsafeBufferPointer { buffer?.appendMic($0.baseAddress!, count: n) }
             i += n
             let audioT = Double(i) / 16_000
             if let busyFlag {
-                if audioT >= 20, audioT < 26, !busyFlag.get() { busyFlag.set(true); busySpan = (ProcessInfo.processInfo.systemUptime, 0) }
-                if audioT >= 26, busyFlag.get() { busyFlag.set(false); busySpan?.1 = ProcessInfo.processInfo.systemUptime }
+                if audioT >= 16, audioT < 25, !busyFlag.get() { busyFlag.set(true); busySpan = (ProcessInfo.processInfo.systemUptime, 0) }
+                if audioT >= 25, busyFlag.get() { busyFlag.set(false); busySpan?.1 = ProcessInfo.processInfo.systemUptime }
             }
             let due = start + audioT
             let wait = due - ProcessInfo.processInfo.systemUptime
@@ -192,7 +192,7 @@ enum SelfTest0901 {
         let offRun = await feed(meeting.samples, into: nil, busyFlag: nil)
         SelfTest.mark("0.9.0.1 live off feed done")
 
-        // 3) Recording with the live transcript ON + a simulated dictation at 20–26 s.
+        // 3) Recording with the live transcript ON + a simulated dictation at 16–25 s.
         let defaults = UserDefaults.standard
         let before = defaults.object(forKey: LiveTranscript.settingKey)
         defaults.set(true, forKey: LiveTranscript.settingKey)
@@ -244,6 +244,10 @@ enum SelfTest0901 {
             r["live_waits_for_dictation"] = stats.skippedForDictation
             if startedInside > 0 { f.append("Dictation wins: \(startedInside) live chunk(s) started while dictation ran") }
             if stats.skippedForDictation == 0 { f.append("Dictation wins: the live loop never waited for the simulated dictation") }
+            // The chunk due at ~18 s of audio must wait until the dictation ends.
+            let deferred = stats.chunkSpans.contains { $0.0 >= span.1 && $0.0 < span.1 + 3 }
+            r["chunk_deferred_until_dictation_ended"] = deferred
+            if !deferred { f.append("Dictation wins: no live chunk ran right after the simulated dictation ended") }
         } else { f.append("Simulated dictation window was not set") }
 
         // Memory cap on the live audio.
