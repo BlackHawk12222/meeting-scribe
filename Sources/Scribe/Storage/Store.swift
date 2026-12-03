@@ -72,10 +72,15 @@ final class Store: ObservableObject {
         Self.flushSaves()            // 0.8.4: a save still being written lands before we read
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
+        var meetingsReadable = !FileManager.default.fileExists(atPath: meetingsURL.path)
         if let d = try? Data(contentsOf: meetingsURL), let m = try? dec.decode([Meeting].self, from: d) {
             // A meeting that was mid-processing when the app quit gets retried.
             meetings = m.map { var x = $0; if x.status == .processing { x.status = .recorded }; return x }
+            meetingsReadable = true
         }
+        // 0.8.5: a recording cut off by a crash comes back as a meeting (only when the list itself
+        // was read fine, so a damaged list never turns every old file into a "new" meeting).
+        if meetingsReadable { recoverUnfinishedRecordings() }
         if let d = try? Data(contentsOf: voicesURL), let p = try? dec.decode([Person].self, from: d) {
             people = p
         }
@@ -258,6 +263,7 @@ final class Store: ObservableObject {
                         duration: duration, audioFileName: audioURL.lastPathComponent)
         meetings.insert(m, at: 0)
         save()
+        Self.flushSaves()            // 0.8.5: a new meeting is on disk before anything else happens
         return m
     }
 
