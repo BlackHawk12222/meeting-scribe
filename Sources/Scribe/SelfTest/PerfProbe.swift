@@ -11,6 +11,7 @@
 // Writes one JSON file and quits. Nothing in a normal launch passes this flag.
 
 import AppKit
+import AVFoundation
 import Darwin
 import QuartzCore
 
@@ -36,6 +37,10 @@ enum PerfProbe {
         var interruptWakeups: UInt64
         var idleWakeups: UInt64
         var footprintMB: Double
+        /// 0.8.6: the most memory this process has used since it started (macOS's own counter).
+        var lifetimePeakMB: Double = 0
+        /// 0.8.6: macOS's "billed energy" for this process (what Activity Monitor's Energy tab adds up).
+        var billedEnergyNJ: UInt64 = 0
     }
 
     nonisolated static func usage() -> Usage {
@@ -49,7 +54,9 @@ enum PerfProbe {
         }
         guard rc == 0 else { return Usage(cpuMs: cpu, interruptWakeups: 0, idleWakeups: 0, footprintMB: 0) }
         return Usage(cpuMs: cpu, interruptWakeups: info.ri_interrupt_wkups, idleWakeups: info.ri_pkg_idle_wkups,
-                     footprintMB: Double(info.ri_phys_footprint) / 1_048_576)
+                     footprintMB: Double(info.ri_phys_footprint) / 1_048_576,
+                     lifetimePeakMB: Double(info.ri_lifetime_max_phys_footprint) / 1_048_576,
+                     billedEnergyNJ: info.ri_billed_energy)
     }
 
     static func stats(_ xs: [Double]) -> [String: Any] {
@@ -80,6 +87,48 @@ enum PerfProbe {
         func stop() -> [Double] { timer?.invalidate(); timer = nil; return gaps }
     }
 
+    /// 0.8.6: memory sampled every 100 ms (the real peak while something runs; the old
+    /// "peak_footprint_mb" was the footprint at the END of processing, not the peak).
+    final class MemSampler: @unchecked Sendable {
+        private let lock = NSLock()
+        private var maxMB = 0.0
+        private var task: Task<Void, Never>?
+        func start() {
+            task = Task.detached(priority: .utility) { [weak self] in
+                while !Task.isCancelled {
+                    let mb = PerfProbe.usage().footprintMB
+                    self?.lock.lock(); if mb > self?.maxMB ?? 0 { self?.maxMB = mb }; self?.lock.unlock()
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+            }
+        }
+        func stop() -> Double {
+            task?.cancel(); task = nil
+            lock.lock(); defer { lock.unlock() }
+            return (maxMB * 10).rounded() / 10
+        }
+    }
+
+    /// One dictation through the app's own pipeline (Dictation.run: voice detector, Parakeet,
+    /// vocabulary helper, text rules), with where the time went.
+    static func dictationDetail(_ samples: [Float]) async -> [String: Any] {
+        func r(_ v: Double) -> Double { (v * 10).rounded() / 10 }
+        let t = CACurrentMediaTime()
+        guard let res = try? await Dictation.run(samples: samples, useAI: false, removeFillers: true) else {
+            return ["error": "dictation failed"]
+        }
+        let total = (CACurrentMediaTime() - t) * 1000
+        return ["clip_s": r(Double(samples.count) / 16_000), "total_ms": r(total),
+                "vad_ms": r(res.transcript.vadSeconds * 1000), "asr_ms": r(res.transcript.asrSeconds * 1000),
+                "vocab_ms": r(res.transcript.boostSeconds * 1000), "text_ms": r(res.cleanupSeconds * 1000),
+                "words": res.text.split(separator: " ").count]
+    }
+
+    static func dictationClip() async -> [Float] {
+        guard let url = Bundle.main.url(forResource: "dictation_sample", withExtension: "wav") else { return [] }
+        return await Task.detached { (try? SpeechEngine.loadSamples(url)) ?? [] }.value
+    }
+
     static func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
 
     // MARK: Run
@@ -93,6 +142,18 @@ enum PerfProbe {
         let app = AppModel.shared
         for _ in 0..<480 where !app.store.engineReady { await sleep(0.5) }
         out["launch_to_dictation_ready_s"] = (Date().timeIntervalSince(started) * 10).rounded() / 10
+        // 0.8.6: the first dictations right after launch (what you feel on your first press).
+        let clip = await dictationClip()
+        if !clip.isEmpty {
+            let onset = clip.firstIndex { abs($0) > 0.02 }.map { max(0, $0 - 1600) } ?? 0
+            let clip3 = Array(clip[onset..<min(clip.count, onset + 48_000)])
+            var firsts: [[String: Any]] = []
+            firsts.append(await dictationDetail(clip3))
+            firsts.append(await dictationDetail(clip))
+            firsts.append(await dictationDetail(clip3))
+            firsts.append(await dictationDetail(clip))
+            out["first_dictations_after_launch"] = firsts       // 3 s, 16 s, 3 s, 16 s
+        }
         _ = await app.store.prepareMeetingModels()
         await sleep(20)                                     // let the background warm-ups finish
         // 2. Menu bar only: close every normal window.
@@ -116,9 +177,16 @@ enum PerfProbe {
             "library_meetings_waiting": app.store.meetings.filter { $0.status == .recorded || $0.status == .processing }.count,
         ]
         out["idle_menu_bar"] = idle
+        // 0.8.6: the first dictation after sitting idle a minute, then once more.
+        if !clip.isEmpty {
+            out["dictation_after_idle"] = [await dictationDetail(clip), await dictationDetail(clip)]
+        }
         // 4. Processing one meeting in a scratch library.
         if let wav = arg(after: "--meeting-wav") {
             out["processing"] = await processing(wav: URL(fileURLWithPath: wav))
+            // 0.8.6: a long meeting (the same 300 s played 4 times = 20 min) for memory and battery.
+            let copies = Int(arg(after: "--long-copies") ?? "") ?? 4
+            if copies > 0 { out["long_meeting"] = await longMeeting(wav: URL(fileURLWithPath: wav), copies: copies) }
         }
         if let d = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .prettyPrinted]) {
             try? d.write(to: URL(fileURLWithPath: outPath))
@@ -170,10 +238,13 @@ enum PerfProbe {
             return xs
         }
         let u0 = usage()
+        let mem = MemSampler()
+        mem.start()
         beat.start()
         let t0 = CACurrentMediaTime()
         await s.process(m.id)
         let wall = CACurrentMediaTime() - t0
+        r["peak_sampled_mb"] = mem.stop()
         let gaps = beat.stop().map { max(0, $0 - 10) }
         hops.cancel()
         let hopTimes = await hops.value
@@ -189,6 +260,8 @@ enum PerfProbe {
         r["speech_engine_wait"] = stats(hopTimes)
         r["peak_footprint_mb"] = (u1.footprintMB * 10).rounded() / 10
         r["cpu_seconds"] = ((u1.cpuMs - u0.cpuMs) / 100).rounded() / 10
+        r["energy_billed_j"] = (Double(u1.billedEnergyNJ &- u0.billedEnergyNJ) / 1e8).rounded() / 10
+        r["footprint_before_mb"] = (u0.footprintMB * 10).rounded() / 10
         // Saving: a library of 20 copies of this meeting (main-thread time per save()).
         if let done {
             s.meetings = (0..<20).map { _ -> Meeting in var x = done; x.id = UUID(); return x }
@@ -204,6 +277,57 @@ enum PerfProbe {
             r["meetings_json_kb"] = size / 1024
         }
         try? FileManager.default.removeItem(at: dir)
+        return r
+    }
+
+    /// 0.8.6: `copies` × the test meeting back to back, processed in its own scratch library, with
+    /// memory sampled every 100 ms, main-thread stalls, CPU and billed energy.
+    static func longMeeting(wav: URL, copies: Int) async -> [String: Any] {
+        var r: [String: Any] = [:]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scribe-perf-long-\(UUID().uuidString.prefix(6))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = Store(folder: dir)
+        s.engineReady = await SpeechEngine.shared.isDictationReady
+        guard s.engineReady, await s.prepareMeetingModels() else { r["skipped"] = "engine not ready"; return r }
+        let url = s.audioFolder.appendingPathComponent("meeting_perf_long.wav")
+        let ok: Bool = await Task.detached { () -> Bool in
+            guard let one = try? SpeechEngine.loadSamples(wav), !one.isEmpty,
+                  let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+                  let file = try? AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM,
+                                                                         AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
+                                                                         AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false],
+                                              commonFormat: .pcmFormatFloat32, interleaved: false),
+                  let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(one.count)) else { return false }
+            buf.frameLength = AVAudioFrameCount(one.count)
+            one.withUnsafeBufferPointer { src in buf.floatChannelData![0].update(from: src.baseAddress!, count: one.count) }
+            for _ in 0..<copies { do { try file.write(from: buf) } catch { return false } }
+            return true
+        }.value
+        guard ok else { r["skipped"] = "couldn't write the long test audio"; return r }
+        let m = s.addMeeting(audioURL: url, duration: 0, title: "Perf probe (long)")
+        let beat = Beat()
+        let mem = MemSampler()
+        let u0 = usage()
+        mem.start()
+        beat.start()
+        let t0 = CACurrentMediaTime()
+        await s.process(m.id)
+        let wall = CACurrentMediaTime() - t0
+        let gaps = beat.stop().map { max(0, $0 - 10) }
+        r["peak_sampled_mb"] = mem.stop()
+        let u1 = usage()
+        let done = s.meetings.first { $0.id == m.id }
+        r["audio_seconds"] = done.map { ($0.duration * 10).rounded() / 10 } ?? 0
+        r["status"] = done?.status.rawValue ?? "missing"
+        r["words"] = done?.words?.count ?? 0
+        r["speakers"] = done?.clusters.count ?? 0
+        r["notes"] = done?.notes != nil
+        r["wall_seconds"] = (wall * 100).rounded() / 100
+        r["cpu_seconds"] = ((u1.cpuMs - u0.cpuMs) / 100).rounded() / 10
+        r["energy_billed_j"] = (Double(u1.billedEnergyNJ &- u0.billedEnergyNJ) / 1e8).rounded() / 10
+        r["footprint_before_mb"] = (u0.footprintMB * 10).rounded() / 10
+        r["footprint_after_mb"] = (u1.footprintMB * 10).rounded() / 10
+        r["main_thread_stall"] = stats(gaps)
         return r
     }
 }
