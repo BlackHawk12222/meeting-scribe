@@ -870,6 +870,7 @@ actor SpeechEngine {
                         let c = MLModelConfiguration()
                         c.computeUnits = units
                         c.allowLowPrecisionAccumulationOnGPU = true
+                        if name == names.preprocessorFile { Self.applyPreprocessorHint(c) }
                         let ts = Date()
                         let m = try await MLModel.load(contentsOf: dir.appendingPathComponent(name), configuration: c)
                         return (name, LoadedPart(model: m), Date().timeIntervalSince(ts) * 1000)
@@ -895,6 +896,22 @@ actor SpeechEngine {
             Perf.log.error("Tachys parallel load failed (\(error.localizedDescription, privacy: .public)); FluidAudio's serial load instead")
             return try await serial("parallel failed")
         }
+    }
+
+    /// 0.8.8: the Parakeet preprocessor's audio input has a flexible length (a range with a
+    /// 1-sample lower bound). With Core ML's default hint ("input shapes rarely change") the runtime
+    /// tries to prepare that 1-sample shape when the model opens, the shape math hits a zero-length
+    /// slice, and Core ML prints "E5RT … slice_by_index: zero shape error" and skips that step
+    /// (FluidAudio issue #739 describes the same warning). Telling Core ML the input shape changes
+    /// often skips that up-front step. It only applies to the preprocessor (CPU), and the self-test
+    /// checks its output stays byte-for-byte the same as with the default hint.
+    nonisolated(unsafe) static var preprocessorHintOn = true
+    static func applyPreprocessorHint(_ c: MLModelConfiguration) {
+        guard preprocessorHintOn else { return }
+        guard #available(macOS 14.4, *) else { return }
+        var hints = c.optimizationHints
+        hints.reshapeFrequency = .frequent
+        c.optimizationHints = hints
     }
 
     /// One loaded Core ML model handed from a load task back to the group (MLModel is thread-safe
