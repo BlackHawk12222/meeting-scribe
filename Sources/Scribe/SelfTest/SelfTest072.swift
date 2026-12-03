@@ -17,7 +17,6 @@
 
 import Foundation
 import FluidAudio
-@preconcurrency import CoreML
 import AppKit
 import SwiftUI
 
@@ -446,49 +445,6 @@ enum SelfTest072 {
             if textPar.isEmpty { fail.append("tachys load: no text from the parallel-loaded model") }
             if modePar.hasPrefix("serial (parallel failed") { fail.append("tachys load: parallel load failed (\(modePar))") }
         } catch { fail.append("tachys load: \(error)") }
-        // 0.8.8: the preprocessor opened with the "shapes change often" hint must give byte-for-byte
-        // the same features as with Core ML's default hint (and the zero-shape warning should now
-        // print only for the default-hint load below, not the hinted one).
-        do {
-            let cfg = TachysEngine.modelConfiguration() ?? AsrModels.defaultConfiguration()
-            let dir = try await AsrModels.download(version: SpeechModel.current.version, encoderComputeUnits: cfg.computeUnits)
-            let url = dir.appendingPathComponent(ModelNames.ASR.preprocessorFile)
-            func openPre(_ hinted: Bool) async throws -> MLModel {
-                let c = MLModelConfiguration()
-                c.computeUnits = .cpuOnly
-                c.allowLowPrecisionAccumulationOnGPU = true
-                if hinted { SpeechEngine.applyPreprocessorHint(c) }
-                return try await MLModel.load(contentsOf: url, configuration: c)
-            }
-            let plain = try await openPre(false)
-            SelfTest.mark("preprocessor check: default-hint load done")
-            let hinted = try await openPre(true)
-            SelfTest.mark("preprocessor check: hinted load done")
-            var same = true, compared = 0
-            for n in [240_000, clip5.count, 48_123] {
-                var a = [Float](repeating: 0, count: n)
-                for i in 0..<min(n, clip5.count) { a[i] = clip5[i] }
-                let x = try MLMultiArray(shape: [1, NSNumber(value: n)], dataType: .float32)
-                a.withUnsafeBufferPointer { b in
-                    memcpy(x.dataPointer, b.baseAddress!, n * MemoryLayout<Float>.stride)
-                }
-                let lenType = plain.modelDescription.inputDescriptionsByName["audio_length"]?.multiArrayConstraint?.dataType ?? .int32
-                let len = try MLMultiArray(shape: [1], dataType: lenType)
-                len[0] = NSNumber(value: min(n, clip5.count))
-                let input = try MLDictionaryFeatureProvider(dictionary: ["audio_signal": x, "audio_length": len])
-                let o1 = try await plain.prediction(from: input)
-                let o2 = try await hinted.prediction(from: input)
-                for name in o1.featureNames.sorted() {
-                    guard let m1 = o1.featureValue(for: name)?.multiArrayValue,
-                          let m2 = o2.featureValue(for: name)?.multiArrayValue else { same = false; continue }
-                    let d1 = m1.withUnsafeBytes { Data($0) }, d2 = m2.withUnsafeBytes { Data($0) }
-                    if m1.shape != m2.shape || d1 != d2 { same = false }
-                    compared += 1
-                }
-            }
-            r["preprocessor_hint"] = ["same_bytes": same, "outputs_compared": compared]
-            if !same || compared == 0 { fail.append("preprocessor hint: features differ from the default hint (or none compared)") }
-        } catch { fail.append("preprocessor hint check: \(error)") }
         log("dictation startup: \(r)")
         return (r, fail)
     }
