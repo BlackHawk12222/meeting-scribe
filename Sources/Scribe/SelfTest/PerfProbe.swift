@@ -92,12 +92,14 @@ enum PerfProbe {
     final class MemSampler: @unchecked Sendable {
         private let lock = NSLock()
         private var maxMB = 0.0
+        private var series: [(Double, Double)] = []
         private var task: Task<Void, Never>?
         func start() {
             task = Task.detached(priority: .utility) { [weak self] in
                 while !Task.isCancelled {
                     let mb = PerfProbe.usage().footprintMB
-                    self?.lock.lock(); if mb > self?.maxMB ?? 0 { self?.maxMB = mb }; self?.lock.unlock()
+                    let t = ProcessInfo.processInfo.systemUptime
+                    self?.lock.lock(); if mb > self?.maxMB ?? 0 { self?.maxMB = mb }; self?.series.append((t, mb)); self?.lock.unlock()
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
             }
@@ -106,6 +108,18 @@ enum PerfProbe {
             task?.cancel(); task = nil
             lock.lock(); defer { lock.unlock() }
             return (maxMB * 10).rounded() / 10
+        }
+        /// Peak per meeting phase (PhaseClock marks: speakers, transcript, words-first, then the rest).
+        func phasePeaks(_ marks: [(String, Double)], start: Double) -> [String: Double] {
+            lock.lock(); let xs = series; lock.unlock()
+            var out: [String: Double] = [:]
+            var from = start
+            for (name, end) in marks + [("notes+save", Double.infinity)] {
+                let peak = xs.filter { $0.0 >= from && $0.0 < end }.map(\.1).max() ?? 0
+                out[name] = (peak * 10).rounded() / 10
+                from = end
+            }
+            return out
         }
     }
 
@@ -180,6 +194,15 @@ enum PerfProbe {
         // 0.8.6: the first dictation after sitting idle a minute, then once more.
         if !clip.isEmpty {
             out["dictation_after_idle"] = [await dictationDetail(clip), await dictationDetail(clip)]
+            // 0.8.6: idle again, then a PRESS (what the hotkey does: live detector start, which
+            // re-warms Parakeet after a quiet spell), 2 s of "talking", release → dictation.
+            await sleep(idleSeconds)
+            let rewarmsBefore = await SpeechEngine.shared.rewarmsStarted
+            await SpeechEngine.shared.liveVadStart(session: UUID(), earlyParts: true, rewarm: true)
+            await sleep(2)
+            var d = await dictationDetail(clip)
+            d["rewarm_started"] = await SpeechEngine.shared.rewarmsStarted > rewarmsBefore
+            out["dictation_after_idle_with_press"] = [d, await dictationDetail(clip)]
         }
         // 4. Processing one meeting in a scratch library.
         if let wav = arg(after: "--meeting-wav") {
@@ -239,12 +262,15 @@ enum PerfProbe {
         }
         let u0 = usage()
         let mem = MemSampler()
+        _ = PhaseClock.take()
+        let up0 = ProcessInfo.processInfo.systemUptime
         mem.start()
         beat.start()
         let t0 = CACurrentMediaTime()
         await s.process(m.id)
         let wall = CACurrentMediaTime() - t0
         r["peak_sampled_mb"] = mem.stop()
+        r["peak_by_phase_mb"] = mem.phasePeaks(PhaseClock.take(), start: up0)
         let gaps = beat.stop().map { max(0, $0 - 10) }
         hops.cancel()
         let hopTimes = await hops.value
@@ -308,6 +334,8 @@ enum PerfProbe {
         let beat = Beat()
         let mem = MemSampler()
         let u0 = usage()
+        _ = PhaseClock.take()
+        let up0 = ProcessInfo.processInfo.systemUptime
         mem.start()
         beat.start()
         let t0 = CACurrentMediaTime()
@@ -315,6 +343,7 @@ enum PerfProbe {
         let wall = CACurrentMediaTime() - t0
         let gaps = beat.stop().map { max(0, $0 - 10) }
         r["peak_sampled_mb"] = mem.stop()
+        r["peak_by_phase_mb"] = mem.phasePeaks(PhaseClock.take(), start: up0)
         let u1 = usage()
         let done = s.meetings.first { $0.id == m.id }
         r["audio_seconds"] = done.map { ($0.duration * 10).rounded() / 10 } ?? 0
