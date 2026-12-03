@@ -1,6 +1,6 @@
 # Scribe for Windows (preview)
 
-A separate Windows app (Python, PySide6, sherpa-onnx) that brings Scribe's dictation and meetings to
+A separate Windows app (Python, PySide6, Microsoft ONNX Runtime) that brings Scribe's dictation and meetings to
 Windows. The Mac app (SwiftUI, in `Sources/`) does not run on Windows and shares no code with this
 folder. **It never needs administrator rights** (see "No admin, ever" below).
 
@@ -9,12 +9,12 @@ folder. **It never needs administrator rights** (see "No admin, ever" below).
 | Dictation key | Low-level keyboard hook (pynput, user mode). Right Alt by default; Right Ctrl, Right Shift, Caps Lock, F8–F15, … in Settings. Hold to talk, double-tap for hands-free, or press-to-toggle. The key is swallowed so apps never see it. |
 | AltGr | When Right Alt is the key, the fake Left Ctrl that AltGr layouts send (scan 0x21D) is swallowed too; Settings warns when the layout uses AltGr. |
 | Microphone | sounddevice (PortAudio, shared mode), picker + level test in Settings |
-| Speech to text | NVIDIA Parakeet TDT 0.6B v2 int8 ONNX via sherpa-onnx, on the CPU |
+| Speech to text | NVIDIA Parakeet TDT 0.6B v2 int8 ONNX on Microsoft's onnxruntime (features + TDT decoding in scribe/engine.py), on the CPU |
 | Text | Styles Natural / Polished / Exact (rules only, no cloud), Boost my words (respells your terms, never everyday English words), Dictionary fix-ups |
 | Insert text | Clipboard + Ctrl+V (SendInput), then the previous clipboard is put back; or "Type it" (Unicode keystrokes). If the target app runs as admin (Windows blocks typing into it), the text stays on the clipboard and the capsule says "press Ctrl+V". |
 | Capsule | Black `#141416` pill (Poster design): Listening (red dot, waveform, timer), Thinking, Done ("Pasted into Notepad"), Problem (+ Open Settings). Never takes focus. |
 | History + stats | SQLite in `%LOCALAPPDATA%\Scribe\scribe.db`: words this week, streak, words per minute, 26-week heatmap, Where you talk. Optional: keep counts only, no text. |
-| Meetings | Microphone + system audio (WASAPI loopback via soundcard, no driver), speaker labels (sherpa-onnx diarization: pyannote segmentation 3.0 + NeMo TitaNet small), transcript, notes by rules (summary, outline, action items with owners, decisions), search, Markdown/PDF export, name speakers, re-run with a speaker count, import a WAV. Consent reminder when recording starts. |
+| Meetings | Microphone + system audio (WASAPI loopback via soundcard, no driver), speaker labels (diarization in scribe/engine.py on onnxruntime: pyannote segmentation 3.0 + NeMo TitaNet small), transcript, notes by rules (summary, outline, action items with owners, decisions), search, Markdown/PDF export, name speakers, re-run with a speaker count, import a WAV. Consent reminder when recording starts. |
 | Main window | Home, History, Meetings, Dictionary, Settings, Credits & licenses; light/dark (follows Windows or forced) |
 | Updates | Checks GitHub releases tagged `windows-*`, downloads to `%LOCALAPPDATA%\Scribe\updates`, SHA-256 checked, swapped on restart by a cmd script running as the user |
 | Package | PyInstaller one-folder build: `Scribe-Windows.zip` (portable) and `Scribe-Windows-Setup.exe` (per-user Inno Setup). Unsigned. |
@@ -106,5 +106,5 @@ profiles / People page, learn-from-my-fixes, other languages, code signing.
 ## Credits
 
 NVIDIA Parakeet TDT 0.6B v2 and NeMo TitaNet small (CC BY 4.0), pyannote segmentation 3.0 (MIT),
-sherpa-onnx (Apache 2.0), Qt / PySide6 and pynput (LGPL 3.0), and others: Settings › About ›
+ONNX Runtime (MIT), sherpa-onnx model exports (Apache 2.0), Qt / PySide6 and pynput (LGPL 3.0), and others: Settings › About ›
 Credits & licenses, or `licenses/licenses.json`.

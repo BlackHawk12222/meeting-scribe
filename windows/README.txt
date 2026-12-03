@@ -33,4 +33,4 @@ Good to know
   - English only in this preview.
 
 Credits: NVIDIA Parakeet TDT 0.6B v2 and NeMo TitaNet (CC BY 4.0), pyannote segmentation 3.0 (MIT),
-sherpa-onnx (Apache 2.0), Qt/PySide6 and pynput (LGPL 3.0). See NOTICE.txt and Settings > About.
+ONNX Runtime (MIT), sherpa-onnx model exports (Apache 2.0), Qt/PySide6 and pynput (LGPL 3.0). See NOTICE.txt and Settings > About.

@@ -5,7 +5,7 @@
    "items": [
     {
      "name": "NVIDIA Parakeet TDT 0.6B v2",
-     "version": "int8 ONNX (sherpa-onnx export)",
+     "version": "int8 ONNX (export by the sherpa-onnx project)",
      "license": "CC BY 4.0",
      "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
      "file": "CC-BY-4.0.txt",
@@ -13,7 +13,7 @@
     },
     {
      "name": "pyannote segmentation 3.0",
-     "version": "int8 ONNX (sherpa-onnx export)",
+     "version": "int8 ONNX (export by the sherpa-onnx project)",
      "license": "MIT",
      "url": "https://huggingface.co/pyannote/segmentation-3.0",
      "file": "pyannote-segmentation-MIT.txt",
@@ -21,7 +21,7 @@
     },
     {
      "name": "NVIDIA NeMo TitaNet small",
-     "version": "ONNX (sherpa-onnx export)",
+     "version": "ONNX (export by the sherpa-onnx project)",
      "license": "CC BY 4.0",
      "url": "https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/titanet_small",
      "file": "CC-BY-4.0.txt",
@@ -33,18 +33,19 @@
    "title": "Open-source code",
    "items": [
     {
-     "name": "sherpa-onnx",
-     "dist": "sherpa-onnx",
-     "license": "Apache 2.0",
-     "url": "https://github.com/k2-fsa/sherpa-onnx",
-     "file": "Apache-2.0.txt"
-    },
-    {
      "name": "ONNX Runtime",
      "license": "MIT",
      "url": "https://github.com/microsoft/onnxruntime",
      "file": "onnxruntime-MIT.txt",
-     "note": "Bundled inside sherpa-onnx."
+     "note": "Microsoft's inference engine (the onnxruntime package from PyPI). Runs the three models on your PC.",
+     "dist": "onnxruntime"
+    },
+    {
+     "name": "sherpa-onnx (model exports, reference)",
+     "license": "Apache 2.0",
+     "url": "https://github.com/k2-fsa/sherpa-onnx",
+     "file": "Apache-2.0.txt",
+     "note": "The ONNX model files come from the sherpa-onnx project. Scribe's own engine (scribe/engine.py) follows its feature, decoding and diarization steps; the sherpa-onnx library itself is not included."
     },
     {
      "name": "Qt for Python (PySide6) and Qt",

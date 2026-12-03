@@ -295,6 +295,122 @@ entry.main(['--privcheck'])
         assert "Timeout" in report.read_text(encoding="utf-8")
 
 
+@case
+def engine_mel_bank_matches_librosa_slaney():
+    import numpy as np
+    from scribe import engine
+
+    fb = engine.mel_filters(16000, 512, 80, 0.0, 7600.0)
+    assert fb.shape == (80, 257)
+    assert np.all(fb >= 0) and np.all(fb.sum(axis=1) > 0)
+    # Slaney mel: linear below 1 kHz (66.67 Hz per mel), log above
+    assert abs(engine._hz_to_mel_slaney(1000.0) - 15.0) < 1e-9
+    assert abs(engine._mel_to_hz_slaney(engine._hz_to_mel_slaney(4321.0)) - 4321.0) < 1e-6
+    # Triangle peaks rise with the bin index
+    peaks = fb.argmax(axis=1)
+    assert np.all(np.diff(peaks) >= 0)
+
+
+@case
+def engine_log_mel_shapes_and_normalization():
+    import numpy as np
+    from scribe import engine
+
+    rng = np.random.default_rng(0)
+    a = (rng.standard_normal(16000) * 0.1).astype(np.float32)
+    f = engine.kaldi_logmel(a, 128, window="povey", snip_edges=False, high=7600.0)
+    assert f.shape == (100, 128), f.shape  # (16000 + 80) // 160 frames
+    assert np.allclose(f.mean(axis=0), 0, atol=1e-4) and np.allclose(f.std(axis=0), 1, atol=1e-2)
+    g = engine.kaldi_logmel(a, 80, window="hann", snip_edges=True, high=7600.0)
+    assert g.shape == (98, 80), g.shape  # 1 + (16000 - 400) // 160
+
+
+@case
+def engine_resample_keeps_tones_and_lengths():
+    import numpy as np
+    from scribe import engine
+
+    for sr in (48000, 44100, 22050, 8000):
+        t = np.arange(sr) / sr
+        x = np.sin(2 * np.pi * 1000 * t).astype(np.float32)
+        y = engine.resample(x, sr, 16000)
+        assert y.size == 16000, (sr, y.size)
+        ref = np.sin(2 * np.pi * 1000 * np.arange(16000) / 16000)
+        assert np.abs(y[300:-300] - ref[300:-300]).max() < 0.01, sr
+    # a tone above the new Nyquist is removed, not aliased
+    t = np.arange(48000) / 48000
+    hi = engine.resample(np.sin(2 * np.pi * 10000 * t).astype(np.float32), 48000, 16000)
+    assert np.abs(hi[300:-300]).max() < 0.02
+
+
+@case
+def engine_complete_linkage_threshold_and_k():
+    import numpy as np
+    from scribe import engine
+
+    pts = np.array([[1, 0], [0.99, 0.14], [0, 1], [0.1, 0.995], [-1, 0]], dtype=np.float64)
+    pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+    dist = np.maximum(0, 1 - pts @ pts.T)
+    lab = engine._complete_linkage(dist, 0.5, None)
+    assert lab[0] == lab[1] and lab[2] == lab[3] and len(set(lab)) == 3, lab
+    lab2 = engine._complete_linkage(dist, 0.5, 2)
+    assert len(set(lab2)) == 2
+
+
+@case
+def engine_tdt_greedy_follows_durations():
+    import numpy as np
+    from scribe import engine
+
+    class FakeSess:
+        def __init__(self, fn):
+            self.fn = fn
+
+        def run(self, names, feeds):
+            return self.fn(feeds)
+
+    eng = engine.ParakeetTDT.__new__(engine.ParakeetTDT)
+    eng.vocab_size, eng.blank = 4, 3
+    eng._pred_layers, eng._pred_hidden = 1, 2
+    eng._dec_in = ["targets", "target_length", "h", "c"]
+    eng._dec_out = ["outputs", "len", "h", "c"]
+    eng._joi_in = ["encoder_outputs", "decoder_outputs"]
+    eng.tokens = {0: "\u2581hi", 1: "\u2581there", 2: "s", 3: "<blk>"}
+    last = {"tok": 3}
+
+    def dec(feeds):
+        last["tok"] = int(feeds["targets"][0, 0])
+        return [np.zeros((1, 2, 1), np.float32), None, feeds["h"], feeds["c"]]
+
+    # frame 0: emit "hi" with duration 0 -> stay; then blank dur 2 -> frame 2: emit "there" dur 1;
+    # frame 3: "s" dur 0, then blank dur 0 (forced to 1) -> done
+    script = {(0, 3): (0, 0), (0, 0): (3, 2), (2, 0): (1, 1), (3, 1): (2, 0), (3, 2): (3, 0)}
+
+    def joi(feeds):
+        t = int(feeds["encoder_outputs"][0, 0, 0])
+        tok, dur = script.get((t, last["tok"]), (3, 1))
+        out = np.full(4 + 5, -10.0, np.float32)
+        out[tok] = 5.0
+        out[4 + dur] = 5.0
+        return [out.reshape(1, 1, 1, 9)]
+
+    eng.dec, eng.joi = FakeSess(dec), FakeSess(joi)
+    enc = np.arange(4, dtype=np.float32)[:, None].repeat(3, axis=1)
+    toks = eng.decode(enc)
+    assert toks == [0, 1, 2], toks
+    assert eng.text(toks) == "hi theres"
+
+
+@case
+def no_sherpa_onnx_anywhere():
+    root = Path(__file__).resolve().parents[1]
+    deps = (root / "pyproject.toml").read_text(encoding="utf-8") + (root / "requirements-source.txt").read_text(encoding="utf-8") \
+        + (root / "requirements.txt").read_text(encoding="utf-8")
+    assert "sherpa-onnx" not in deps.replace("# sherpa-onnx", "")
+    for f in (root / "scribe").rglob("*.py"):
+        assert "import sherpa_onnx" not in f.read_text(encoding="utf-8"), f
+
+
 def main() -> int:
     ok = all(r[1] for r in RESULTS)
     for name, passed, tb in RESULTS:

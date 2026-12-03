@@ -1,15 +1,15 @@
 # PyInstaller spec for Scribe for Windows (one-folder build, windowed, asInvoker manifest).
 # Run from the windows\ folder:  pyinstaller --noconfirm --clean packaging\Scribe.spec
 import os
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, collect_submodules
 
 here = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas, binaries, hidden = [], [], []
-for pkg in ("sherpa_onnx",):
-    d, b, h = collect_all(pkg)
-    datas += d
-    binaries += b
-    hidden += h
+# ONNX Runtime (Microsoft's PyPI wheel): only its runtime DLLs and the capi package; its tools,
+# transformers helpers and their protobuf/sympy imports are not needed.
+binaries += collect_dynamic_libs("onnxruntime")
+hidden += ["onnxruntime", "onnxruntime.capi", "onnxruntime.capi._pybind_state",
+           "onnxruntime.capi.onnxruntime_pybind11_state", "onnxruntime.capi.onnxruntime_inference_collection"]
 hidden += collect_submodules("pynput") + collect_submodules("soundcard")
 hidden += ["pynput.keyboard._win32", "pynput.mouse._win32", "soundcard.mediafoundation"]
 d, b, h = collect_all("soundcard")
@@ -27,7 +27,9 @@ if os.path.isdir(spk):
 
 excludes = ["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
             "PySide6.Qt3DCore", "PySide6.QtMultimedia", "PySide6.QtNetwork", "PySide6.QtOpenGL", "PySide6.QtSql",
-            "PySide6.QtCharts", "PySide6.QtDataVisualization", "PIL", "matplotlib", "scipy", "pytest"]
+            "PySide6.QtCharts", "PySide6.QtDataVisualization", "PIL", "matplotlib", "scipy", "pytest",
+            "sympy", "google.protobuf", "flatbuffers", "onnxruntime.tools", "onnxruntime.transformers",
+            "onnxruntime.quantization", "sherpa_onnx"]
 
 a = Analysis(
     [os.path.join(here, "run_scribe.py")],

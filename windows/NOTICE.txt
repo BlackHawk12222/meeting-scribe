@@ -12,15 +12,17 @@ NVIDIA Parakeet TDT 0.6B v2 (speech recognition model)
   (sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8). The weights were quantized to int8 and
   converted to ONNX; they are downloaded on first launch and are not modified by Scribe.
 
-sherpa-onnx (speech recognition engine)
+ONNX Runtime (inference engine; the onnxruntime package from PyPI, unmodified)
+  Copyright (c) Microsoft Corporation. MIT License.
+  https://github.com/microsoft/onnxruntime
+
+sherpa-onnx (source of the ONNX model exports; reference for Scribe's engine)
   Copyright (c) Xiaomi Corporation and the k2-fsa contributors.
   Licensed under the Apache License, Version 2.0:
   https://www.apache.org/licenses/LICENSE-2.0
   Source: https://github.com/k2-fsa/sherpa-onnx
-
-ONNX Runtime (bundled inside sherpa-onnx)
-  Copyright (c) Microsoft Corporation. MIT License.
-  https://github.com/microsoft/onnxruntime
+  Scribe's engine (scribe/engine.py) re-implements its feature extraction, TDT greedy decoding
+  and pyannote diarization steps in Python/NumPy. The sherpa-onnx library is not included.
 
 pyannote segmentation 3.0 (speaker segmentation model, bundled)
   Copyright (c) 2022 CNRS. MIT License. https://huggingface.co/pyannote/segmentation-3.0
@@ -33,5 +35,8 @@ Other open-source libraries bundled in this build
   Python (PSF License), Qt 6 and PySide6 (LGPL-3.0), NumPy (BSD-3-Clause), sounddevice (MIT)
   and PortAudio (MIT), SoundCard (BSD-3-Clause), cffi (MIT), pycparser (BSD-3-Clause),
   pynput (LGPL-3.0), english-words word list (Unlicense).
+  A from-source install also gets ONNX Runtime's own dependencies from PyPI: flatbuffers
+  (Apache-2.0), packaging (Apache-2.0 or BSD-2-Clause) and protobuf (BSD-3-Clause); Scribe
+  does not load them.
   Qt, PySide6 and pynput are included unmodified as separate files inside the _internal folder
   and can be replaced by the user. Full license texts: _internal\licenses.

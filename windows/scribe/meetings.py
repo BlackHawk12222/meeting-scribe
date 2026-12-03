@@ -2,8 +2,8 @@
 
 Pipeline (all on this PC):
     16 kHz mono audio
-      -> speaker diarization (sherpa-onnx: pyannote segmentation 3.0 + NeMo TitaNet small
-         embeddings + clustering), if the models are there and Settings allows it
+      -> speaker diarization (scribe.engine on onnxruntime: pyannote segmentation 3.0 + NeMo
+         TitaNet small embeddings + complete-linkage clustering), if the models are there and Settings allows it
       -> segments merged per speaker turn, split to <= 25 s
       -> Parakeet TDT transcribes each turn
       -> notes by rules: summary, outline, action items with owners, decisions
@@ -117,20 +117,10 @@ def write_wav(path: Path, audio: np.ndarray, sr: int = SR) -> None:
 
 
 def resample(a: np.ndarray, sr_in: int, sr_out: int = SR) -> np.ndarray:
-    """Windowed-sinc low-pass then linear interpolation. Good enough for speech."""
-    a = np.asarray(a, dtype=np.float32).reshape(-1)
-    if sr_in == sr_out or a.size == 0:
-        return a
-    if sr_out < sr_in:
-        cutoff = 0.5 * sr_out / sr_in * 0.95
-        n = 63
-        t = np.arange(n) - (n - 1) / 2
-        h = np.sinc(2 * cutoff * t) * np.hamming(n)
-        h /= h.sum()
-        a = np.convolve(a, h.astype(np.float32), mode="same")
-    n_out = int(round(a.size * sr_out / sr_in))
-    x = np.linspace(0, a.size - 1, n_out)
-    return np.interp(x, np.arange(a.size), a).astype(np.float32)
+    """Band-limited resampling (scribe.engine.resample)."""
+    from .engine import resample as _resample
+
+    return _resample(a, sr_in, sr_out)
 
 
 def speech_chunks(a: np.ndarray, sr: int = SR, max_len: float = MAX_TURN) -> list[tuple[float, float]]:
@@ -174,35 +164,18 @@ def diarization_models_present(root: Path) -> bool:
 
 class Diarizer:
     def __init__(self, root: Path, num_threads: int = 2, threshold: float = 0.75, num_speakers: int = 0):
-        import sherpa_onnx
+        from .engine import Diarizer as _EngineDiarizer
 
-        cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
-            segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-                pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model=str(root / SEG_DIR / "model.int8.onnx")
-                ),
-                num_threads=num_threads,
-            ),
-            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(root / EMB_FILE), num_threads=num_threads
-            ),
-            clustering=sherpa_onnx.FastClusteringConfig(num_clusters=num_speakers if num_speakers > 0 else -1,
-                                                         threshold=threshold),
-            min_duration_on=0.3,
-            min_duration_off=0.5,
-        )
-        if not cfg.validate():
-            raise RuntimeError("speaker model config invalid")
-        self._sd = sherpa_onnx.OfflineSpeakerDiarization(cfg)
+        self._sd = _EngineDiarizer(root / SEG_DIR / "model.int8.onnx", root / EMB_FILE, num_threads,
+                                   threshold=threshold, num_speakers=num_speakers,
+                                   min_duration_on=0.3, min_duration_off=0.5)
 
     def run(self, a: np.ndarray, progress: Progress = None) -> list[tuple[float, float, int]]:
         def cb(done, total):
             if progress:
                 progress("Finding who spoke", done / max(total, 1))
-            return 0
 
-        res = self._sd.process(a, callback=cb).sort_by_start_time()
-        return [(s.start, s.end, int(s.speaker)) for s in res]
+        return self._sd.run(a, cb)
 
 
 def turns_from_segments(segs: list[tuple[float, float, int]], gap: float = 0.8,

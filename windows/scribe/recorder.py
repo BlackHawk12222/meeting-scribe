@@ -77,7 +77,7 @@ class Recorder:
             idx = None
         if self.device_name and idx is None:
             log.warning("microphone %r not found; using the default one", self.device_name)
-        # The device's own rate; sherpa-onnx resamples to 16 kHz itself.
+        # The device's own rate; the transcriber resamples to 16 kHz (scribe.engine.resample).
         self._stream = sd.InputStream(device=idx, channels=1, dtype="float32", callback=self._callback, blocksize=0)
         self.sample_rate = int(self._stream.samplerate)
         self._stream.start()

@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: windows/models
-          key: parakeet-tdt-0.6b-v2-int8-sherpa
+          key: parakeet-tdt-0.6b-v2-int8-sherpa  # the model files (same as before); the engine is onnxruntime
 
       - name: Cache speaker models
         uses: actions/cache@v4
@@ -105,6 +105,8 @@ jobs:
           $code = $LASTEXITCODE
           if (Test-Path $out) { Get-Content $out } else { Write-Host "no suite output" }
           if ($code -ne 0) { throw "self-test suite failed ($code)" }
+          $sj = Get-Content $out | ConvertFrom-Json
+          if (-not $sj.diarization_pass) { throw "meeting test: speakers not separated (found $($sj.meeting_suite.speakers_found), accuracy $($sj.meeting_suite.speaker_time_accuracy))" }
 
       - name: Non-admin privilege check (packaged app as a limited user)
         run: |
@@ -364,6 +366,26 @@ jobs:
           $rows | ConvertTo-Json -Depth 3 | Set-Content ci-out\sig.json -Encoding utf8
           $note = "Measured on the GitHub windows-latest runner, run ${{ github.run_id }}, commit ${{ github.sha }}. VENV = %LOCALAPPDATA%\Scribe\venv made by the pasted install block; PYTHON = the per-user python.org Python it used."
           & $env:CIPY tests\sig_report.py ci-out\sig.json ci-out\windows-sac-dll-report.md --root "VENV=$venv" --root "PYTHON=$base" --note $note
+          # No sherpa-onnx native code may be installed; ONNX Runtime's own files must be Microsoft-signed.
+          $sherpa = @($files | Where-Object { $_.FullName -match "sherpa" })
+          $ort = foreach ($f in ($files | Where-Object { $_.FullName -like "*\site-packages\onnxruntime\*" })) { $g = Get-AuthenticodeSignature $f.FullName; [pscustomobject]@{ file = $f.Name; status = "$($g.Status)"; signer = $(if ($g.SignerCertificate) { $g.SignerCertificate.Subject } else { "" }) } }
+          $ort | ConvertTo-Json | Tee-Object -FilePath ci-out\onnxruntime-signatures.json
+          if ($sherpa.Count -gt 0) { throw "sherpa-onnx files are still installed: $($sherpa.FullName -join ', ')" }
+          if (-not $ort) { throw "onnxruntime files not found in the venv" }
+          # Which native files are actually loaded at runtime (engine + models + audio + UI), as the limited user
+          $lm = Join-Path $env:USERPROFILE "scribe-loaded-modules.json"
+          $models = (Resolve-Path models).Path; $spk = (Resolve-Path speaker-models).Path
+          $wav = (Resolve-Path ..\Resources\SelfTest\dictation_sample.wav).Path
+          & $env:CIPY tests\run_limited.py --timeout 300 -- "$venv\Scripts\python.exe" (Resolve-Path tests\loaded_modules.py).Path $lm --models $models --speaker-models $spk --wav $wav
+          $lcode = $LASTEXITCODE
+          if (-not (Test-Path $lm)) { throw "loaded-modules check wrote nothing ($lcode)" }
+          $lj = Get-Content $lm | ConvertFrom-Json
+          $loaded = foreach ($m in $lj.modules) { $g = Get-AuthenticodeSignature $m; [pscustomobject]@{ path = $m; status = "$($g.Status)"; signer = $(if ($g.SignerCertificate) { $g.SignerCertificate.Subject } else { "" }) } }
+          $loaded | ConvertTo-Json | Set-Content ci-out\loaded-modules.json -Encoding utf8
+          $uns = @($loaded | Where-Object { $_.status -ne "Valid" })
+          "loaded native files: $(@($loaded).Count), not validly signed: $($uns.Count)" | Tee-Object -FilePath ci-out\loaded-unsigned.txt
+          $uns | ForEach-Object { "  $($_.status)  $($_.path)" } | Tee-Object -Append -FilePath ci-out\loaded-unsigned.txt
+          if ($lcode -ne 0 -or $lj.sherpa_loaded) { throw "loaded-modules check failed ($lcode)" }
 
       - name: Smoke run from the terminal install (pythonw -m scribe_win, limited user)
         id: paste_smoke

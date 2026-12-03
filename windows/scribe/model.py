@@ -1,7 +1,8 @@
-"""Speech model: download on first launch, then transcribe with sherpa-onnx.
+"""Speech model: download on first launch, then transcribe with onnxruntime (scribe.engine).
 
 Model: NVIDIA Parakeet TDT 0.6B v2 (English), int8 ONNX export published by the
-sherpa-onnx project. License: CC BY 4.0 (NVIDIA). sherpa-onnx: Apache 2.0.
+sherpa-onnx project (the model files only; the sherpa-onnx library is not used).
+License: CC BY 4.0 (NVIDIA). ONNX Runtime (Microsoft): MIT.
 """
 
 from __future__ import annotations
@@ -123,34 +124,26 @@ def ensure_model(models_root: Path, progress: Progress = None, url: str = MODEL_
 
 
 class Transcriber:
-    """Parakeet TDT through sherpa-onnx's offline transducer recognizer."""
+    """Parakeet TDT on onnxruntime: features, encoder, greedy TDT decoding (scribe.engine)."""
 
     def __init__(self, model_dir: Path, num_threads: int = 2):
-        import sherpa_onnx  # imported lazily: it is large
+        from .engine import ParakeetTDT
 
-        d = Path(model_dir)
         t0 = time.time()
-        self._rec = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=str(d / "encoder.int8.onnx"),
-            decoder=str(d / "decoder.int8.onnx"),
-            joiner=str(d / "joiner.int8.onnx"),
-            tokens=str(d / "tokens.txt"),
-            num_threads=num_threads,
-            model_type="nemo_transducer",
-            decoding_method="greedy_search",
-        )
+        self._eng = ParakeetTDT(Path(model_dir), num_threads)
         log.info("Model loaded in %.1fs (%d threads)", time.time() - t0, num_threads)
 
     def transcribe(self, samples: np.ndarray, sample_rate: int) -> str:
+        from .engine import SR, resample
+
         samples = np.asarray(samples, dtype=np.float32).reshape(-1)
         if samples.size < sample_rate * 0.2:
             return ""
+        if sample_rate != SR:
+            samples = resample(samples, sample_rate, SR)
         # Parakeet needs a little trailing silence or it can drop the last word.
-        pad = np.zeros(int(sample_rate * 0.4), dtype=np.float32)
-        stream = self._rec.create_stream()
-        stream.accept_waveform(sample_rate, np.concatenate([samples, pad]))
-        self._rec.decode_stream(stream)
-        return stream.result.text.strip()
+        pad = np.zeros(int(SR * 0.4), dtype=np.float32)
+        return self._eng.transcribe16k(np.concatenate([samples, pad])).strip()
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:
