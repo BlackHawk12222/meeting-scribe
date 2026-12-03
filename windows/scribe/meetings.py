@@ -154,6 +154,68 @@ def speech_chunks(a: np.ndarray, sr: int = SR, max_len: float = MAX_TURN) -> lis
 
 
 # ---------------------------------------------------------------------------------------------
+# Words first (Mac 0.8.1+): catch speech the speaker model missed in a noisy room
+# ---------------------------------------------------------------------------------------------
+
+WORDS_FIRST_MODES = ("auto", "on", "off")
+LOUD_SPREAD_DB = 25.0
+
+
+def room_noise(a: np.ndarray, sr: int = SR) -> tuple[float, float] | None:
+    """(floor dB, speech dB): 10th and 90th percentile of 100 ms frame levels (Mac RoomNoise). None if <3 s."""
+    frame = sr // 10
+    n = a.size // frame
+    if n < 1:
+        return None
+    e = np.mean(a[: n * frame].reshape(n, frame) ** 2, axis=1)
+    db = 10 * np.log10(np.maximum(e, 1e-12))
+    db = np.sort(db[db > -80])  # digital silence (a muted stretch) isn't the room
+    if db.size < 30:
+        return None
+    pct = lambda p: float(db[min(db.size - 1, max(0, int(round((db.size - 1) * p))))])  # noqa: E731
+    return pct(0.10), pct(0.90)
+
+
+def words_first_decide(mode: str, a: np.ndarray) -> tuple[bool, str]:
+    if mode == "on":
+        return True, "on"
+    if mode == "off":
+        return False, "off"
+    n = room_noise(a)
+    if n is None:
+        return False, "auto: too little audio to measure"
+    loud = (n[1] - n[0]) < LOUD_SPREAD_DB
+    return loud, f"auto: {'loud' if loud else 'not loud'}, floor {n[0]:.0f} dBFS, speech {n[1]:.0f} dBFS"
+
+
+def uncovered(chunks: list[tuple[float, float]], turns: list[tuple[float, float, int]],
+              min_len: float = 0.35) -> list[tuple[float, float]]:
+    """Pieces of speech chunks that no speaker turn covers."""
+    out = []
+    for s, e in chunks:
+        pieces = [(s, e)]
+        for ts, te, _k in turns:
+            nxt = []
+            for a0, b0 in pieces:
+                if te <= a0 or ts >= b0:
+                    nxt.append((a0, b0))
+                    continue
+                if ts > a0:
+                    nxt.append((a0, ts))
+                if te < b0:
+                    nxt.append((te, b0))
+            pieces = nxt
+        out += [(a0, b0) for a0, b0 in pieces if b0 - a0 >= min_len]
+    return out
+
+
+def nearest_speaker(s: float, e: float, turns: list[tuple[float, float, int]]) -> int | None:
+    if not turns:
+        return None
+    return min(turns, key=lambda t: (max(t[0] - e, s - t[1], 0), t[0]))[2]
+
+
+# ---------------------------------------------------------------------------------------------
 # Diarization
 # ---------------------------------------------------------------------------------------------
 
@@ -203,7 +265,7 @@ def turns_from_segments(segs: list[tuple[float, float, int]], gap: float = 0.8,
 
 def transcribe_meeting(audio: np.ndarray, sr: int, transcriber, diar_root: Path | None,
                        diarize: bool = True, progress: Progress = None, num_threads: int = 2,
-                       num_speakers: int = 0) -> tuple[list[Line], bool]:
+                       num_speakers: int = 0, words_first: str = "auto") -> tuple[list[Line], bool]:
     a = resample(audio, sr, SR) if sr != SR else np.asarray(audio, dtype=np.float32)
     peak = float(np.max(np.abs(a))) if a.size else 0.0
     if 0 < peak < 0.3:  # quiet recordings: normalize so both models hear it well
@@ -222,6 +284,18 @@ def transcribe_meeting(audio: np.ndarray, sr: int, transcriber, diar_root: Path 
             turns = []
     if not turns:
         turns = [(s, e, 0) for s, e in speech_chunks(a)]
+    elif words_first != "off":
+        on, why = words_first_decide(words_first, a)
+        added = 0
+        if on:
+            extra = []
+            for s, e in uncovered(speech_chunks(a), turns):
+                k = nearest_speaker(s, e, turns)
+                if k is not None:
+                    extra.append((s, e, k, True))
+            turns = sorted([(s, e, k) for s, e, k in turns] + [(s, e, k) for s, e, k, _ in extra])
+            added = len(extra)
+        log.info("meeting: words first %s (%s), %d extra piece(s)", "used" if on else "not used", why, added)
     # Relabel speakers in order of first appearance: S1, S2, ...
     order: dict[int, str] = {}
     lines: list[Line] = []
@@ -416,10 +490,10 @@ class MeetingStore:
 def build_meeting(store: MeetingStore, title: str, created: float, audio: np.ndarray, sr: int, transcriber,
                   diar_root: Path | None, diarize: bool, sources: str, keep_audio: bool = True,
                   progress: Progress = None, num_threads: int = 2, mid: str | None = None,
-                  num_speakers: int = 0) -> Meeting:
+                  num_speakers: int = 0, words_first: str = "auto") -> Meeting:
     t0 = time.time()
     lines, diarized = transcribe_meeting(audio, sr, transcriber, diar_root, diarize, progress, num_threads,
-                                         num_speakers)
+                                         num_speakers, words_first)
     m = Meeting(id=mid or store.new_id(), title=title, created=created, duration=round(audio.size / sr, 2),
                 lines=lines, sources=sources, diarized=diarized)
     m.notes = asdict(make_notes(lines, m.name))

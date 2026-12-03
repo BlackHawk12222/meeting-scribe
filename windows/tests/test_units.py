@@ -492,6 +492,29 @@ def ota_version_compare_and_feed():
     assert not ota.is_terminal_install() or "site-packages" in ota.__file__
 
 
+@case
+def learned_fixups_two_sightings_or_approval():
+    from scribe.config import Settings
+    from scribe.learning import FixLearner, hunks
+
+    assert [(h.old, h.new) for h in hunks("ship it to tacky's today.", "ship it to Tachys today.")] == [("tacky's", "Tachys")]
+    assert hunks("hello world", "Hello, world!") == []  # case/punctuation only
+    s = Settings()
+    s.dictionary = []
+    eng = {"ship", "it", "to", "today", "sweet", "you", "eye"}
+    fl = FixLearner(s)
+    now, ask = fl.observe("ship it to tackys today", "ship it to Tachys today", eng)
+    assert now == [] and ask == [] and s.dictionary == []          # seen once: counted
+    now, ask = fl.observe("open tackys", "open Tachys", eng)
+    assert [h.new for h in now] == ["Tachys"] and ["tackys", "Tachys"] in s.dictionary   # twice: learned
+    now, ask = fl.observe("sweet you eye rocks", "SwiftUI rocks", eng)
+    assert now == [] and [h.new for h in ask] == ["SwiftUI"]      # everyday words: asks first
+    fl.forget("tackys", "Tachys")
+    assert s.dictionary == []
+    fl.observe("x tackys", "x Tachys", eng); fl.observe("y tackys", "y Tachys", eng)
+    assert s.dictionary == []                                      # removed = never learned again
+
+
 def main() -> int:
     ok = all(r[1] for r in RESULTS)
     for name, passed, tb in RESULTS:

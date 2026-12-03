@@ -257,6 +257,7 @@ class HistoryPage(Page):
         text, ok = QInputDialog.getMultiLineText(self, "Edit dictation", "Text", d.text)
         if ok:
             self.app.history.update_text(d.id, text)
+            self.app.learn_from_edit(d.text, text)
             self.refresh()
 
     def _delete(self, d):
@@ -662,9 +663,12 @@ class DictionaryPage(Page):
         clear_layout(self.fix_box)
         if not self.app.settings.dictionary:
             self.fix_box.addWidget(label("No fix-ups yet. Example: “sweet you eye” → “SwiftUI”.", "Meta"))
+        learned = [list(p) for p in self.app.settings.extra.get("fix_learned", [])]
         for pair in self.app.settings.dictionary:
+            tag = label("Learned from your fixes", "Meta") if list(pair) in learned else label("", "Meta")
             self.fix_box.addLayout(hbox(label(pair[0], "Reading"), label("→", "Secondary"), label(pair[1], "Headline"),
-                                        "stretch", icon_button("trash", "Remove", lambda _c=False, p=pair: self._remove_fix(p))))
+                                        tag, "stretch",
+                                        icon_button("trash", "Remove", lambda _c=False, p=pair: self._remove_fix(p))))
         self._try()
 
     def _add_term(self):
@@ -690,6 +694,10 @@ class DictionaryPage(Page):
         self.refresh()
 
     def _remove_fix(self, pair):
+        from ..learning import FixLearner
+
+        if list(pair) in [list(p) for p in self.app.settings.extra.get("fix_learned", [])]:
+            FixLearner(self.app.settings).forget(pair[0], pair[1])  # and don't learn it again
         self.app.settings.dictionary = [p for p in self.app.settings.dictionary if p != pair]
         self.app.save_settings()
         self.refresh()
@@ -1015,16 +1023,34 @@ class SettingsPage(Page):
         v.addWidget(lc)
 
         sc = Card("Style")
+        row = QHBoxLayout()
+        row.setSpacing(10)
         g = QButtonGroup(sc)
+        g.setExclusive(True)
         for key_, (title, detail, example) in textpipe.STYLES.items():
-            rb = QRadioButton(f"{title}: {detail}")
-            rb.setChecked(s.style == key_)
-            rb.toggled.connect(lambda on, k=key_: on and (setattr(s, "style", k), self.app.save_settings()))
-            g.addButton(rb)
-            sc.add(rb)
-            ex = label(example, "Meta", wrap=True)
-            ex.setContentsMargins(24, 0, 0, 4)
-            sc.add(ex)
+            b = QPushButton()
+            b.setObjectName("StyleCard")
+            b.setCheckable(True)
+            b.setChecked(s.style == key_)
+            b.setMinimumHeight(78)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            bl = QVBoxLayout(b)
+            bl.setContentsMargins(14, 10, 14, 10)
+            bl.setSpacing(2)
+            t = label(title, "Headline")
+            t.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            d = label(detail, "Secondary", wrap=True)
+            d.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            bl.addWidget(t)
+            bl.addWidget(d)
+            bl.addStretch(1)
+            b.toggled.connect(lambda on, k=key_: on and (setattr(s, "style", k), self.app.save_settings(),
+                                                          self.style_example.setText(textpipe.STYLES[k][2])))
+            g.addButton(b)
+            row.addWidget(b, 1)
+        sc.add(row)
+        self.style_example = label(textpipe.STYLES[s.style][2], "Quote", wrap=True)
+        sc.add(self.style_example)
         sc.add(self._check("Remove um, uh and repeated words (Natural and Polished)", "remove_fillers"))
         v.addWidget(sc)
 
@@ -1068,6 +1094,18 @@ class SettingsPage(Page):
         c.add(self._check("Keep the meeting audio", "meeting_keep_audio"))
         c.add(self._consent_toggle())
         v.addWidget(c)
+        n = Card("Noisy rooms")
+        wf = QComboBox()
+        for k, t in (("auto", "Auto (only when the recording is loud)"), ("on", "On"), ("off", "Off")):
+            wf.addItem(t, k)
+        wf.setCurrentIndex(max(0, wf.findData(self.app.settings.meeting_words_first)))
+        wf.currentIndexChanged.connect(lambda _i: (setattr(self.app.settings, "meeting_words_first", wf.currentData()),
+                                                  self.app.save_settings()))
+        n.add(hbox(label("Catch more speech in noisy rooms (Words first)", "Headline"), "stretch", wf))
+        n.add(label("In a loud room the speaker model can miss bits of speech. With this on, Scribe also writes down "
+                    "speech no speaker was found for and gives it to the person who spoke nearest in time.",
+                    "Meta", wrap=True))
+        v.addWidget(n)
 
     def _consent_toggle(self):
         cb = QCheckBox("Remind me to tell people I'm recording")

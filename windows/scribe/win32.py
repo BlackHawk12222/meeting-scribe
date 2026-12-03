@@ -142,6 +142,26 @@ def clipboard_restore(snapshot: list[tuple[int, bytes]] | None) -> None:
     _set_formats(snapshot)
 
 
+def clipboard_sequence() -> int:
+    """Changes whenever anyone writes the clipboard (not on a read)."""
+    if not IS_WINDOWS:
+        return 0
+    try:
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def clipboard_busy() -> bool:
+    """Some app has the clipboard open right now (e.g. the target app reading our text)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        return bool(user32.GetOpenClipboardWindow())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # ---- keyboard input -------------------------------------------------------------------------
 
 INPUT_KEYBOARD = 1
@@ -486,3 +506,46 @@ if IS_WINDOWS:
     user32.VkKeyScanExW.restype = ctypes.c_short
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
+
+
+# ---- password fields (Mac 0.8.7: a password field detected for sure gets nothing typed) ----------
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+ES_PASSWORD = 0x0020
+EM_GETPASSWORDCHAR = 0x00D2
+
+
+def focused_is_password() -> bool:
+    """True when the focused control is a classic Win32 password box (Edit/RichEdit with ES_PASSWORD, or one
+    that answers EM_GETPASSWORDCHAR). Browser and UWP password fields are not visible this way (they would need
+    UI Automation), so for those this returns False."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        fg = user32.GetForegroundWindow()
+        tid = user32.GetWindowThreadProcessId(fg, None)
+        gti = _GUITHREADINFO()
+        gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        if not user32.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
+            return False
+        h = gti.hwndFocus
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(h, buf, 256)
+        cls = buf.value.lower()
+        if "edit" not in cls:
+            return False
+        if user32.GetWindowLongW(h, -16) & ES_PASSWORD:
+            return True
+        res = ctypes.c_size_t(0)
+        user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                               wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+        ok = user32.SendMessageTimeoutW(h, EM_GETPASSWORDCHAR, 0, 0, 0x0002, 100, ctypes.byref(res))  # SMTO_ABORTIFHUNG
+        return bool(ok and res.value)
+    except Exception:  # noqa: BLE001
+        return False

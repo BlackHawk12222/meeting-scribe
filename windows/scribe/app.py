@@ -103,6 +103,12 @@ class Controller:
         self.update_status = "Not checked yet."
         self.update_ready = False
         self._update_pending = None
+        import queue as _queue
+
+        self._jobs: _queue.Queue = _queue.Queue()  # meeting processing, one at a time, in the background
+        self.jobs_pending = 0
+        self._jobs_lock = threading.Lock()
+        self._job_worker = None
         self.events: list[str] = []  # for the smoke test
         self.last_result: dict = {}
         self.startup_pending = False
@@ -168,6 +174,11 @@ class Controller:
                 self.tray.setToolTip(f"Scribe: hold {self.settings.hotkey} to dictate")
             self.capsule.show_state("done", f"Ready: hold {self.settings.hotkey} to dictate", hide_after_ms=2500)
             self.events.append("ready")
+            if not self.test:
+                try:
+                    self.recover_meetings()
+                except Exception:  # noqa: BLE001
+                    log.exception("meeting recovery failed")
             if self.settings.check_updates and not self.test:
                 self.check_updates(manual=False)
                 QtCore, _, _ = _qt()
@@ -197,10 +208,11 @@ class Controller:
         elif kind == "result":
             self._deliver(payload)
         elif kind == "meeting_progress":
-            self.meeting_progress = payload
+            st, fr = payload
+            more = self.jobs_pending - 1
+            self.meeting_progress = (st + (f" ({more} more waiting)" if more > 0 else ""), fr)
         elif kind == "meeting_done":
-            self.meeting_state = "idle"
-            self.window.set_recording(False)
+            self._settle_meeting_state()
             mp = self.window.pages["meetings"]
             if payload:
                 mp.current_id = payload
@@ -208,8 +220,7 @@ class Controller:
             if self.tray:
                 self.tray.showMessage("Scribe", "Your meeting notes are ready.", app_icon(), 4000)
         elif kind == "meeting_failed":
-            self.meeting_state = "idle"
-            self.window.set_recording(False)
+            self._settle_meeting_state()
             _, _, QtWidgets = _qt()
             QtWidgets.QMessageBox.warning(self.window, "Scribe", f"The meeting couldn't be processed:\n{payload}")
             self.window.refresh_current()
@@ -501,21 +512,32 @@ class Controller:
         except Exception:  # noqa: BLE001
             log.exception("history write failed")
         out = text + (" " if self.settings.add_trailing_space else "")
+        self._ins = {"app": app_name or "?", "words": r["words"], "chars": len(out),
+                     "audio_s": round(r["seconds"], 1), "decode_ms": int(r.get("decode", 0) * 1000), "t0": time.time()}
+        if pid and pid != os.getpid() and win32.focused_is_password():
+            # never type dictation into a password box; it's kept in History only
+            self._log_insert("none", "not typed (password field)")
+            self.capsule.show_state("problem", "Not typed into a password box", hide_after_ms=2500)
+            self.events.append("paste:password-skip")
+            return
         blocked = win32.paste_blocked_for(pid) if pid and pid != os.getpid() else False
         if blocked:
             # Windows won't let a normal app type into an elevated one. Leave it on the clipboard.
             win32.clipboard_set_text(out)
+            self._log_insert("clipboard", "copied only (target app runs as admin)")
             self.capsule.show_state("problem", f"Copied. {app_name or 'That app'} runs as admin: press Ctrl+V",
                                     hide_after_ms=5000)
             self.events.append("paste:clipboard-only")
             return
         if self.settings.paste_method == "type":
             win32.send_unicode_text(out)
+            self._log_insert("type", "typed")
             self._done(app_name)
             return
         snapshot = win32.clipboard_snapshot() if self.settings.restore_clipboard else None
         if not win32.clipboard_set_text(out):
             n = win32.send_unicode_text(out)  # clipboard locked by another app: type it instead
+            self._log_insert("type", "typed (clipboard busy)" if n else "failed (clipboard busy)")
             if n:
                 self._done(app_name)
             else:
@@ -524,13 +546,59 @@ class Controller:
         QtCore, _, _ = _qt()
         QtCore.QTimer.singleShot(40, lambda: self._paste_then_restore(snapshot, app_name))
 
+    def learn_from_edit(self, old: str, new: str):
+        """Learned fix-ups: 2 sightings, or your OK for a fix that would change an everyday word."""
+        from .learning import FixLearner
+
+        _, _, QtWidgets = _qt()
+        fl = FixLearner(self.settings)
+        now, ask = fl.observe(old or "", new or "")
+        for h in ask[:2]:
+            q = QtWidgets.QMessageBox.question(
+                self.window, "Learn this fix?",
+                f"When Scribe hears \u201c{h.old}\u201d, type \u201c{h.new}\u201d from now on?\n\n"
+                "It's an everyday word, so Scribe asks first. You can remove it in Dictionary.")
+            if q == QtWidgets.QMessageBox.StandardButton.Yes:
+                fl.learn(h)
+                now.append(h)
+        self.save_settings()
+        if now:
+            self.capsule.show_state("done", "Learned: " + ", ".join(f"{h.old} \u2192 {h.new}" for h in now[:2]),
+                                    hide_after_ms=2500)
+            log.info("learned %d fix-up(s) from an edit", len(now))
+
+    def _log_insert(self, method: str, outcome: str, extra: str = ""):
+        """One scribe.log line per insertion, never the text (Mac 0.8.7 PasteLog)."""
+        i = getattr(self, "_ins", {}) or {}
+        log.info("insert: app=%s method=%s outcome=%s words=%s chars=%s audio=%ss decode=%sms total=%dms%s",
+                 i.get("app"), method, outcome, i.get("words"), i.get("chars"), i.get("audio_s"), i.get("decode_ms"),
+                 int(1000 * (time.time() - i.get("t0", time.time()))), (" " + extra) if extra else "")
+
     def _paste_then_restore(self, snapshot, app_name):
         QtCore, _, _ = _qt()
+        seq0 = win32.clipboard_sequence()
         win32.send_ctrl_v()
         self._done(app_name)
-        if snapshot is not None:
-            # Give the target app time to read the clipboard before we put the old contents back.
-            QtCore.QTimer.singleShot(450, lambda: win32.clipboard_restore(snapshot))
+        if snapshot is None:
+            self._log_insert("paste", "pasted", "restore=off")
+            return
+        # Put the old clipboard back only after the target app has read it: wait until it has had the clipboard
+        # open (the sequence number doesn't change on a read, so give it at least 450 ms and up to 1.5 s while
+        # the clipboard is still busy), and never if something else replaced our text meanwhile.
+        t0 = time.time()
+
+        def try_restore():
+            busy = win32.clipboard_busy()
+            if busy and time.time() - t0 < 1.5:
+                QtCore.QTimer.singleShot(100, try_restore)
+                return
+            if win32.clipboard_sequence() != seq0:
+                self._log_insert("paste", "pasted", "restore=skipped (clipboard changed by another app)")
+                return
+            win32.clipboard_restore(snapshot)
+            self._log_insert("paste", "pasted", f"restore={int(1000 * (time.time() - t0))}ms")
+
+        QtCore.QTimer.singleShot(450, try_restore)
 
     def _done(self, app_name):
         self._last_dictation = time.time()
@@ -544,15 +612,15 @@ class Controller:
     def _toggle_meeting(self):
         if self.meeting_state == "recording":
             self.stop_meeting()
-        elif self.meeting_state == "idle":
+        else:
             self.start_meeting()
             self.show_window("meetings")
 
     def start_meeting(self):
         from .capture import MeetingCapture
 
-        if self.meeting_state != "idle":
-            return
+        if self.meeting_state == "recording":
+            return  # (a meeting that is still being processed keeps going in the background)
         mid = self.meetings.new_id()
         self._meeting_id = mid
         self._meeting_started = time.time()
@@ -586,17 +654,99 @@ class Controller:
         self.window.refresh_current() if self.window.current == "meetings" else None
         title = "Meeting " + time.strftime("%a %d %b, %H:%M", time.localtime(self._meeting_started))
 
-        def work():
-            try:
-                audio, sources = cap.stop()
-                if cap.problems:
-                    log.warning("capture problems: %s", cap.problems)
-                self._process(title, self._meeting_started, audio, 16000, sources, self._meeting_id)
-            except Exception as e:  # noqa: BLE001
-                log.exception("meeting failed")
-                self.post("meeting_failed", str(e))
+        mid, started = self._meeting_id, self._meeting_started
 
-        threading.Thread(target=work, name="worker-meeting", daemon=True).start()
+        stopped: dict = {}
+        evt = threading.Event()
+
+        def stop_now():  # the mic and loopback stop at once, even when another meeting is still processing
+            try:
+                stopped["r"] = cap.stop()
+            except Exception as e:  # noqa: BLE001
+                stopped["e"] = e
+            evt.set()
+
+        threading.Thread(target=stop_now, name="worker-stopcapture", daemon=True).start()
+
+        def work():
+            evt.wait()
+            if "e" in stopped:
+                raise stopped["e"]
+            audio, sources = stopped["r"]
+            if cap.problems:
+                log.warning("capture problems: %s", cap.problems)
+            self._process(title, started, audio, 16000, sources, mid)
+
+        self._enqueue(work, title)
+
+    # ---- background queue (Mac 0.8.7: meetings are processed one at a time while you keep working) ----
+
+    def _enqueue(self, fn, label: str):
+        with self._jobs_lock:
+            self.jobs_pending += 1
+        self._jobs.put((fn, label))
+        if self._job_worker is None:
+            self._job_worker = threading.Thread(target=self._job_loop, name="worker-meetings", daemon=True)
+            self._job_worker.start()
+        log.info("meeting queue: %s added (%d waiting or running)", label, self.jobs_pending)
+
+    def _job_loop(self):
+        while True:
+            fn, label = self._jobs.get()
+            ok, err = True, ""
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                log.exception("meeting job %s failed", label)
+                ok, err = False, str(e)
+            with self._jobs_lock:
+                self.jobs_pending -= 1
+            if not ok:
+                self.post("meeting_failed", err)
+
+    def _settle_meeting_state(self):
+        if self.capture is not None:
+            self.meeting_state = "recording"
+        else:
+            self.meeting_state = "processing" if self.jobs_pending > 0 else "idle"
+            self.window.set_recording(False)
+
+    def recover_meetings(self):
+        """Crash recovery: a meeting whose recording or processing was cut off comes back as "Recovered meeting"."""
+        from .capture import mix_tracks, recoverable
+        from .meetings import read_wav_any
+
+        for folder in recoverable(self.meetings.root, skip=getattr(self, "_meeting_id", None)):
+            mid = folder.name
+            tries = folder / "recover-tries"
+            try:
+                n = int(tries.read_text()) if tries.exists() else 0
+            except ValueError:
+                n = 0
+            tries.write_text(str(n + 1))
+            try:
+                created = time.mktime(time.strptime(mid[:15], "%Y%m%d-%H%M%S"))
+            except ValueError:
+                created = folder.stat().st_mtime
+            title = "Recovered meeting " + time.strftime("%a %d %b, %H:%M", time.localtime(created))
+            log.info("recovering meeting %s", mid)
+
+            def work(folder=folder, mid=mid, created=created, title=title):
+                if (folder / "audio.wav").exists():
+                    audio, sr = read_wav_any(folder / "audio.wav")
+                    sources = "recovered"
+                else:
+                    paths = [folder / "mic.wav", folder / "system.wav"]
+                    sources = " + ".join(n for n, p in (("microphone", paths[0]), ("system audio", paths[1])) if p.exists())
+                    audio, sr = mix_tracks(paths), 16000
+                if audio.size < sr:
+                    raise RuntimeError("too little audio to recover")
+                self._process(title, created, audio, sr, sources + " (recovered)", mid)
+                for n_ in ("mic.wav", "system.wav", "recover-tries"):
+                    (folder / n_).unlink(missing_ok=True)
+
+            self.meeting_state = "processing" if self.meeting_state == "idle" else self.meeting_state
+            self._enqueue(work, title)
 
     def _process(self, title, created, audio, sr, sources, mid=None, num_speakers=0):
         from .meetings import build_meeting
@@ -607,27 +757,23 @@ class Controller:
         m = build_meeting(self.meetings, title, created, audio, sr, self.transcriber, speaker_models_dir(),
                           self.settings.meeting_speaker_labels, sources, self.settings.meeting_keep_audio,
                           progress=lambda st, fr: self.post("meeting_progress", (st, fr)),
-                          num_threads=self.settings.num_threads, mid=mid, num_speakers=num_speakers)
+                          num_threads=self.settings.num_threads, mid=mid, num_speakers=num_speakers,
+                          words_first=self.settings.meeting_words_first)
         self.post("meeting_done", m.id)
 
     def import_meeting(self, path: str):
         from .meetings import read_wav_any
 
-        if self.meeting_state != "idle":
-            return
-        self.meeting_state = "processing"
-        self.meeting_progress = ("Reading the file", None)
+        if self.meeting_state == "idle":
+            self.meeting_state = "processing"
+            self.meeting_progress = ("Reading the file", None)
         self.window.refresh_current()
 
         def work():
-            try:
-                audio, sr = read_wav_any(Path(path))
-                self._process(Path(path).stem, time.time(), audio, sr, "imported file")
-            except Exception as e:  # noqa: BLE001
-                log.exception("import failed")
-                self.post("meeting_failed", str(e))
+            audio, sr = read_wav_any(Path(path))
+            self._process(Path(path).stem, time.time(), audio, sr, "imported file")
 
-        threading.Thread(target=work, name="worker-import", daemon=True).start()
+        self._enqueue(work, Path(path).name)
 
     def rerun_meeting(self, mid: str, num_speakers: int):
         from .meetings import read_wav_any
@@ -638,17 +784,15 @@ class Controller:
             _, _, QtWidgets = _qt()
             QtWidgets.QMessageBox.information(self.window, "Scribe", "This meeting's audio wasn't kept, so it can't be re-run.")
             return
-        self.meeting_state = "processing"
+        if self.meeting_state == "idle":
+            self.meeting_state = "processing"
         self.window.refresh_current()
 
         def work():
-            try:
-                audio, sr = read_wav_any(wav)
-                self._process(m.title, m.created, audio, sr, m.sources, mid, num_speakers)
-            except Exception as e:  # noqa: BLE001
-                self.post("meeting_failed", str(e))
+            audio, sr = read_wav_any(wav)
+            self._process(m.title, m.created, audio, sr, m.sources, mid, num_speakers)
 
-        threading.Thread(target=work, name="worker-rerun", daemon=True).start()
+        self._enqueue(work, m.title)
 
     # ---- updates -------------------------------------------------------------------------------
 

@@ -185,7 +185,7 @@ class MainWindow(QMainWindow):
     def _record_clicked(self):
         if self.app.meeting_state == "recording":
             self.app.stop_meeting()
-        elif self.app.meeting_state == "idle":
+        else:  # idle, or an earlier meeting still processing in the background
             self.app.start_meeting()
         self.go("meetings")
 

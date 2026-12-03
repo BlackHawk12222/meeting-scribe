@@ -140,27 +140,66 @@ class MeetingCapture:
                 pass
         for th in self._threads:
             th.join(timeout=3)
-        tracks = []
         for w in (self.mic, self.system):
             if w is not None:
                 w.close()
-                a, sr = read_wav_any(w.path)
-                tracks.append(a)
-        if not tracks:
-            return np.zeros(0, np.float32), self.sources()
-        n = max(t.size for t in tracks)
-        mix = np.zeros(n, np.float32)
-        for t in tracks:
-            peak = float(np.max(np.abs(t))) if t.size else 0
-            if peak > 0.01:  # skip a silent track instead of amplifying its noise
-                mix[: t.size] += t * (0.6 / peak)
-        if len(tracks) > 1:
-            mix /= max(1.0, float(np.max(np.abs(mix))) / 0.9)
+        paths = [w.path for w in (self.mic, self.system) if w is not None]
+        mix = mix_tracks(paths)
+        if mix.size == 0:
+            return mix, self.sources()
         write_wav(self.folder / "audio.wav", mix)
-        for w in (self.mic, self.system):
-            if w is not None:
-                try:
-                    w.path.unlink()
-                except OSError:
-                    pass
+        for pth in paths:
+            try:
+                pth.unlink()
+            except OSError:
+                pass
         return mix, self.sources()
+
+
+def read_track(path: Path) -> np.ndarray:
+    """A 16 kHz 16-bit mono track, also when its WAV header was never finished (Scribe quit or crashed
+    mid-recording): the samples after the 'data' tag are read to the end of the file."""
+    try:
+        a, _sr = read_wav_any(path)
+        if a.size:
+            return a
+    except Exception:  # noqa: BLE001
+        pass
+    raw = Path(path).read_bytes()
+    i = raw.find(b"data")
+    body = raw[i + 8:] if i >= 0 else raw[44:]
+    body = body[: len(body) // 2 * 2]
+    return np.frombuffer(body, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def mix_tracks(paths) -> np.ndarray:
+    tracks = [read_track(p) for p in paths if Path(p).exists()]
+    tracks = [t for t in tracks if t.size]
+    if not tracks:
+        return np.zeros(0, np.float32)
+    n = max(t.size for t in tracks)
+    mix = np.zeros(n, np.float32)
+    for t in tracks:
+        peak = float(np.max(np.abs(t))) if t.size else 0
+        if peak > 0.01:  # skip a silent track instead of amplifying its noise
+            mix[: t.size] += t * (0.6 / peak)
+    if len(tracks) > 1:
+        mix /= max(1.0, float(np.max(np.abs(mix))) / 0.9)
+    return mix
+
+
+def recoverable(root: Path, skip: str | None = None) -> list[Path]:
+    """Meeting folders with audio but no meeting.json: a recording or its processing was cut off."""
+    out = []
+    for f in sorted(Path(root).iterdir()) if Path(root).is_dir() else []:
+        if not f.is_dir() or f.name == skip or (f / "meeting.json").exists():
+            continue
+        try:
+            tries = int((f / "recover-tries").read_text()) if (f / "recover-tries").exists() else 0
+        except ValueError:
+            tries = 0
+        if tries >= 2:
+            continue
+        if any((f / n).exists() and (f / n).stat().st_size > 44 + 16000 for n in ("audio.wav", "mic.wav", "system.wav")):
+            out.append(f)
+    return out

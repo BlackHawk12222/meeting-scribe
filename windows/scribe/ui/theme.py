@@ -113,6 +113,10 @@ QPushButton#LinkRow:hover {{ background: {c['hover']}; }}
 QPushButton#UpdatePill {{ background: {c['surface']}; color: {c['accent']}; border: 1px solid {c['accent']};
     border-radius: {R_CONTROL}px; padding: 4px 12px; font-weight: 600; }}
 QPushButton#UpdatePill:hover {{ background: {c['hover']}; }}
+QPushButton#StyleCard {{ background: {c['surface']}; border: 1px solid {c['line2']}; border-radius: {R_CARD}px; text-align: left; }}
+QPushButton#StyleCard:hover {{ background: {c['hover']}; }}
+QPushButton#StyleCard:checked {{ border: 2px solid {c['text']}; }}
+QLabel#Quote {{ font-size: 14px; color: {c['text2']}; border-left: 2px solid {c['line2']}; padding: 2px 0 2px 12px; }}
 QPushButton#Link {{ background: transparent; border: none; color: {c['accent']}; padding: 0; }}
 QPushButton#Flat {{ background: transparent; border: none; color: {c['text2']}; padding: 3px 6px; }}
 QPushButton#Flat:hover {{ background: {c['hover']}; color: {c['text']}; }}

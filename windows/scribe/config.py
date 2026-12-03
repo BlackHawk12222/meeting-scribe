@@ -118,6 +118,7 @@ class Settings:
     meeting_system_audio: bool = True
     meeting_speaker_labels: bool = True
     meeting_keep_audio: bool = True
+    meeting_words_first: str = "auto"  # "Catch more speech in noisy rooms": auto | on | off
     consent_hidden: bool = False
     check_updates: bool = True
     auto_install_updates: bool = True  # terminal install: install a found update by itself (never mid-recording)
@@ -164,6 +165,8 @@ class Settings:
             s.style = "natural"
         if s.theme not in THEMES:
             s.theme = "system"
+        if s.meeting_words_first not in ("auto", "on", "off"):
+            s.meeting_words_first = "auto"
         if s.paste_method not in PASTE_METHODS:
             s.paste_method = "paste"
         return s
