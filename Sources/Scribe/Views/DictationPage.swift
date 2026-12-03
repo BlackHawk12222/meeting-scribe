@@ -189,9 +189,10 @@ struct HistoryRow: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
                 } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
                     .buttonStyle(NightButtonStyle(kind: .secondary, height: 24))
+                    .fixedSize()        // 0.8.7: never "Co…" (snapshot P02: the label was cut at 80 pt)
                     .opacity(hover || copied ? 1 : 0)
             }
-            .frame(width: 80, alignment: .trailing)
+            .frame(minWidth: 80, alignment: .trailing)
             Button { editing = true } label: { Image(systemName: "pencil") }
                 .buttonStyle(NightIconButtonStyle(size: 24))
                 .opacity(hover ? 1 : 0)
