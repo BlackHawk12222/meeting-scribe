@@ -456,11 +456,12 @@ class MeetingsPage(Page):
         labels = sorted({l.speaker for l in lines}, key=lambda x: int(x[1:]) if x[1:].isdigit() else 99)
         tl = label(m.title, "PageTitle", wrap=True)
         tl.setMinimumWidth(120)
-        title_row = hbox(tl, "stretch",
+        title_row = hbox(tl,
                          icon_button("edit", "Rename meeting", lambda: self._rename(m)),
                          icon_button("people", "Name speakers", lambda: self._name_speakers(m, labels)),
                          icon_button("export", "Export", lambda: self._export_menu(m)),
                          icon_button("trash", "Delete meeting", lambda: self._delete(m)))
+        title_row.setStretchFactor(tl, 1)  # the title takes the free width; icons stay right
         self.dv.addLayout(title_row)
         when = dt.datetime.fromtimestamp(m.created).strftime("%A %d %B %Y, %H:%M")
         self.dv.addWidget(label(f"{when} · {m.sources or 'recording'}", "Meta"))
@@ -1166,7 +1167,7 @@ class SettingsPage(Page):
         c.add(label(f"Version {__version__} (preview)", "Headline"))
         c.add(label("Speech recognition, speaker labels and notes all run on this PC. No audio or text leaves it, "
                     "and Scribe never needs administrator rights.", "Secondary", wrap=True))
-        b = QPushButton("Credits & licenses")
+        b = QPushButton("Credits && licenses")
         b.clicked.connect(self.app.show_credits)
         c.add(hbox(b, "stretch"))
         v.addWidget(c)
