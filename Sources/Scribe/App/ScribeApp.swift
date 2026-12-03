@@ -42,6 +42,8 @@ final class AppModel: ObservableObject {
     let updater = Updater()
     /// 0.7.3.1: "Let everyone know you're recording" notice on the live meeting view.
     let consent = ConsentReminder()
+    /// 0.9.0.1: the rough live transcript on the Meetings live page (LiveTranscript.swift).
+    let live = LiveTranscript()
     /// Set when a meeting recording stops, so the window can jump to it.
     @Published var justRecordedMeeting: UUID?
     /// Set by the menu bar ("open this meeting"); the main window selects it.
@@ -63,6 +65,9 @@ final class AppModel: ObservableObject {
         AppearanceChoice.apply()
         DockPolicy.apply()               // Settings › General › Show in Dock
         dictation.attach(store: store, recorder: recorder)
+        // 0.9.0.1: live transcript. Dictation always wins (no live chunk starts while it runs).
+        recorder.liveBuffer = live.buffer
+        live.dictationBusy = { [weak self] in self?.dictation.state.isBusy ?? false }
         Learning.startup()              // 0.7.6: migrate 0.7.3 learned fixes once; counts to scribe.log
         // Meeting capsule: the bars follow the recorder's mic level.
         recorder.$level.sink { [weak self] l in
@@ -72,6 +77,7 @@ final class AppModel: ObservableObject {
         recorder.$isRecording.removeDuplicates().sink { [weak self] on in
             guard let self else { return }
             self.consent.recordingChanged(on)
+            if on { self.live.start() } else { self.live.cancel() }
             if on && UserDefaults.standard.object(forKey: "showMeetingScroll") as? Bool ?? true {
                 self.meetingTape.reset()
                 self.meetingOverlay.show(MeetingOverlayView(recorder: self.recorder, tape: self.meetingTape))
@@ -115,7 +121,12 @@ final class AppModel: ObservableObject {
         if recorder.isRecording {
             Task {
                 // 0.7.5: finish() mixes the Mac's sound (calls) into the meeting file off the main thread.
-                if let (url, duration) = await recorder.finish() {
+                let finished = await recorder.finish()
+                // 0.9.0.1: a live chunk still on the meeting model ends before the final pass starts;
+                // the final notes then replace the live text (the final pipeline itself is unchanged).
+                await live.finish()
+                live.clear()
+                if let (url, duration) = finished {
                     let m = store.addMeeting(audioURL: url, duration: duration)
                     justRecordedMeeting = m.id
                     await store.process(m.id)

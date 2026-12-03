@@ -87,6 +87,9 @@ final class Recorder: ObservableObject {
     let systemMonitor = SourceMonitor(name: "system")
     /// Written on audio threads, read when mixing.
     private let clock = RecordingClock()
+    /// 0.9.0.1: the live transcript's copy of the 16 kHz audio (LiveTranscript.swift). The file
+    /// writes above are unchanged; this only adds a copy when the live transcript is on.
+    var liveBuffer: LiveAudioBuffer?
 
     /// Ask macOS for microphone permission (shows the system prompt the first time).
     static func requestPermission() async -> Bool {
@@ -184,6 +187,7 @@ final class Recorder: ObservableObject {
         let file = self.file
         let monitor = micMonitor
         let clock = self.clock
+        let live = self.liveBuffer
         input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
             guard let r = conv.process(buffer) else { return }
             monitor.feed(peak: r.peak, duration: Double(buffer.frameLength) / buffer.format.sampleRate)
@@ -196,6 +200,7 @@ final class Recorder: ObservableObject {
                     try? file.write(from: pad)
                 }
                 try? file.write(from: out)
+                if let live, let p = out.floatChannelData?[0] { live.appendMic(p, count: Int(out.frameLength)) }
             }
             let meter = To16kMono.level(peakOrRMS: Self.rms(r.mono))
             DispatchQueue.main.async { self?.setLevel(meter) }
@@ -265,13 +270,17 @@ final class Recorder: ObservableObject {
             let tap = SystemAudioTap()
             let monitor = systemMonitor
             let clock = self.clock
+            let live = self.liveBuffer
             var conv: To16kMono?
             try tap.start { buffer in
                 if conv == nil { conv = To16kMono(inFormat: buffer.format, mix: .average) }
                 guard let conv, let (mono, peak) = conv.mono(buffer) else { return }
                 monitor.feed(peak: peak, duration: Double(buffer.frameLength) / buffer.format.sampleRate)
                 clock.markSystemStart(now: Date().addingTimeInterval(-Double(buffer.frameLength) / buffer.format.sampleRate))
-                if let out = conv.convert(mono) { try? sFile.write(from: out) }
+                if let out = conv.convert(mono) {
+                    try? sFile.write(from: out)
+                    if let live, let p = out.floatChannelData?[0] { live.appendSystem(p, count: Int(out.frameLength)) }
+                }
             }
             systemTap = tap
             systemFile = sFile

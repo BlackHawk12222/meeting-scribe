@@ -50,6 +50,9 @@ struct LivePreview {
     var systemAudio = true
     /// 0.9 snapshots: show the "too loud" state.
     var tooLoud = false
+    /// 0.9.0.1 snapshots: the live transcript's text (nil = the setting decides, empty text).
+    var liveText: String? = nil
+    var liveStatus: LiveTranscript.Status = .listening
 }
 
 struct ContentView: View {

@@ -783,6 +783,13 @@ actor SpeechEngine {
         return try await Self.transcribeShort(dictationAsr, samples)
     }
 
+    /// 0.9.0.1 live meeting transcript (LiveTranscript.swift): one ~10 s chunk on the MEETING copy
+    /// of Parakeet (dictation keeps its own copy). Throws notReady until the model is loaded.
+    func liveMeetingChunk(_ samples: [Float]) async throws -> String {
+        guard let asr else { throw EngineError.notReady }
+        return try await Self.transcribeShort(asr, samples)
+    }
+
     /// Speech parts back to back with ~0.3 s of silence between them.
     static func glue(_ parts: [[Float]]) -> [Float] {
         guard let first = parts.first else { return [] }

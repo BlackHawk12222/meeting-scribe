@@ -430,6 +430,8 @@ enum Snapshot {
     /// 0.9 screenshots: capsule "too loud", live meeting meter "too loud", the transcript with faint
     /// unsure words and the call label, notes with decisions, search results, Settings › Meetings
     /// (Auto / On / Off) and the first page of the PDF export.
+    static let liveSample = "Good morning everyone. Let's go over the plan for the science fair booth this week. Sure. I finished the poster draft last night, and the printer said it will be ready on Thursday. Great. Can you also bring the extension cord and the small table from the storage room? Yes, I can do that. Should we test the demo on the laptop before we set it up? Definitely. Let's run it twice on Wednesday afternoon, once with the sound on and once without. Okay. I will write a short checklist so nobody forgets the batteries or the name cards."
+
     private static func shots090(store: Store, meetingID: UUID, dir: URL, nightSize: NSSize) async -> [String] {
         var made: [String] = []
         let tape = LevelTape(); tape.fillPreview(seconds: 4.2)
@@ -442,6 +444,16 @@ enum Snapshot {
                                         size: nightSize, name: "S090_meeting_live_too_loud" + (dark ? "_dark" : "_light"),
                                         dir: dir, dark: dark, chrome: true)
         }
+        // 0.9.0.1: the live transcript while recording (invented sample lines).
+        for dark in [false, true] {
+            made += await serverCapture(env(ContentView(section: .meetings,
+                                                        livePreview: LivePreview(elapsed: 95, tape: liveTape, liveText: Self.liveSample))),
+                                        size: nightSize, name: "S0901_meeting_live_transcript" + (dark ? "_dark" : "_light"),
+                                        dir: dir, dark: dark, chrome: true)
+        }
+        made += await serverCapture(env(ContentView(section: .meetings,
+                                                    livePreview: LivePreview(elapsed: 40, tape: liveTape, liveText: "", liveStatus: .pausedForDictation))),
+                                    size: nightSize, name: "S0901_meeting_live_paused_light", dir: dir, chrome: true)
         MeetingDetailView.startTab = .transcript
         for dark in [false, true] {
             made += await serverCapture(env(ContentView(initialSelection: .meeting(meetingID))), size: nightSize,

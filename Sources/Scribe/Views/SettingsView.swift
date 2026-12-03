@@ -960,6 +960,7 @@ struct MeetingsSettingsTab: View {
     @AppStorage("noiseCleanup") private var noiseCleanup = false
     @AppStorage("meetingSystemAudio") private var systemAudio = true
     @AppStorage("showMeetingScroll") private var showMeetingScroll = true
+    @AppStorage(LiveTranscript.settingKey) private var showLiveTranscript = true
     @AppStorage("aiNotes") private var aiNotes = true
     @AppStorage(WordsFirst.modeKey) private var wordsFirstMode = WordsFirst.mode().rawValue
 
@@ -978,6 +979,11 @@ struct MeetingsSettingsTab: View {
                           isOn: $systemAudio)
                 NightDivider()
                 ToggleRow(title: "Show the capsule while a meeting records", detail: "A red dot and a timer at the edge of the screen", isOn: $showMeetingScroll)
+                NightDivider()
+                // 0.9.0.1: LiveTranscript.swift. Paused while you dictate; the final transcript is unchanged.
+                ToggleRow(title: "Show live transcript",
+                          detail: "A rough transcript on the meeting page while you record, about 10 seconds behind. Speakers and notes are added when you stop. Pauses while you dictate.",
+                          isOn: $showLiveTranscript)
                 NightDivider()
                 // 0.8.1: WordsFirst.swift. Auto by default: only when the recording measures loud
                 // (it helps in loud rooms and adds a little false speech in quiet ones, BENCHMARKS §L/§N).

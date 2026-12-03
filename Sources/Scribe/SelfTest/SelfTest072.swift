@@ -73,6 +73,10 @@ enum SelfTest072 {
         SelfTest.mark("v081 done")
         let a090 = await SelfTest090.run()
         out["v090"] = a090.0; failures += a090.1
+        // 0.9.0.1: live meeting transcript (synthetic two-voice meeting through the live path).
+        let a0901 = await SelfTest0901.run()
+        out["v0901_live"] = a0901.0; failures += a0901.1
+        SelfTest.mark("v0901_live done")
         // 0.8.2: dictation listens the moment you press (MicCapture watchdog, config changes, linger).
         let a082 = await SelfTest082.run()
         out["v082"] = a082.0; failures += a082.1
