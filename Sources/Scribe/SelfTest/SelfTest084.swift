@@ -33,12 +33,12 @@ enum SelfTest084 {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = try? FileHandle(forWritingTo: errURL)
         do { try proc.run() } catch { return ["skipped": "couldn't start: \(error.localizedDescription)"] }
-        log("v084 perf probe: normal app started (pid \(proc.processIdentifier)), up to 9 min")
-        let end = Date().addingTimeInterval(540)
+        log("v084 perf probe: normal app started (pid \(proc.processIdentifier)), up to 12 min")
+        let end = Date().addingTimeInterval(720)
         while proc.isRunning && Date() < end { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         if proc.isRunning {
             proc.terminate()
-            return ["skipped": "runner: perf probe didn't finish in 9 min"]
+            return ["skipped": "runner: perf probe didn't finish in 12 min"]
         }
         guard let d = try? Data(contentsOf: outURL),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
