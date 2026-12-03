@@ -28,50 +28,68 @@ enum SelfTest072 {
         var failures: [String] = []
         let theme = await MainActor.run { themeCheck() }
         out["theme"] = theme.0; failures += theme.1
+        SelfTest.mark("theme done")
         let spk = await MainActor.run { speakerCheck() }
         out["speakers"] = spk.0; failures += spk.1
+        SelfTest.mark("speakers done")
         let ren = await MainActor.run { renameCheck() }
         out["rename"] = ren.0; failures += ren.1
+        SelfTest.mark("rename done")
         // 0.7.3: "Name voices" editor (range assign, voiceprint learning, Vocabulary, Space key).
         let ve = await MainActor.run { SelfTest073.voiceEditorCheck() }
         out["voice_editor"] = ve.0; failures += ve.1
+        SelfTest.mark("voice_editor done")
         let fx = await MainActor.run { SelfTest073.fixCheck() }
         out["learn_from_fixes"] = fx.0; failures += fx.1
+        SelfTest.mark("learn_from_fixes done")
         // 0.7.3.1: recording-consent notice + Credits & licenses.
         let cn = await MainActor.run { SelfTest0731.consentCheck() }
         out["consent_notice"] = cn.0; failures += cn.1
+        SelfTest.mark("consent_notice done")
         let cr = await MainActor.run { SelfTest0731.creditsCheck() }
         out["credits"] = cr.0; failures += cr.1
+        SelfTest.mark("credits done")
         // 0.7.3.2: accounts (crypto, payload, signed-out), My voice, Meetings dashboard + navigation.
         let a0732 = await SelfTest0732.run()
         out["v0732"] = a0732.0; failures += a0732.1
+        SelfTest.mark("v0732 done")
         // 0.7.5: signature identity, meeting audio (silence check, mixer), sign-in link.
         let a075 = await SelfTest075.run()
         out["v075"] = a075.0; failures += a075.1
+        SelfTest.mark("v075 done")
         // 0.7.6: Boost my words, learned fix-ups (thresholds, common words, migration), order before Style, log.
         let a076 = await MainActor.run { SelfTest076.run() }
         out["v076_learning"] = a076.0; failures += a076.1
+        SelfTest.mark("v076_learning done")
         // 0.7.7: USB wireless mic receivers (voice on one channel, real format vs stale format).
         let a077 = SelfTest077.run()
         out["v077_usb_mic"] = a077.0; failures += a077.1
+        SelfTest.mark("v077_usb_mic done")
         let a080 = await SelfTest080.run()
         out["v080"] = a080.0; failures += a080.1
+        SelfTest.mark("v080 done")
         let a081 = await SelfTest081.run()
         out["v081"] = a081.0; failures += a081.1
+        SelfTest.mark("v081 done")
         // 0.8.2: dictation listens the moment you press (MicCapture watchdog, config changes, linger).
         let a082 = await SelfTest082.run()
         out["v082"] = a082.0; failures += a082.1
+        SelfTest.mark("v082 done")
         // 0.8.3: paste everywhere (Firefox/Chrome/Electron probes paste; only no-Accessibility copies).
         let a083 = await SelfTest083.run()
         out["v083"] = a083.0; failures += a083.1
+        SelfTest.mark("v083 done")
         let dict = await dictationCheck()
         out["dictation_startup"] = dict.0; failures += dict.1
+        SelfTest.mark("dictation_startup done")
         // 0.7.3.1: meetings still work with FluidAudio's TTS data stripped from the app.
         let mt = await SelfTest0731.meetingCheck()
         out["meeting_after_tts_strip"] = mt.0; failures += mt.1
+        SelfTest.mark("meeting_after_tts_strip done")
         // 0.8.4: background processing + idle cost, measured in a normal app launch (PerfProbe).
         let a084 = await SelfTest084.run()
         out["v084"] = a084.0; failures += a084.1
+        SelfTest.mark("v084 done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }

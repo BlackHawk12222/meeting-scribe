@@ -6,6 +6,7 @@
 
 import Foundation
 import AVFoundation
+import FluidAudio
 
 enum SelfTest084 {
     static func log(_ s: String) { SelfTest.log(s) }
@@ -16,7 +17,17 @@ enum SelfTest084 {
         let rc = await MainActor.run { recoveryCheck() }
         out["crash_recovery"] = rc.0; fail += rc.1
         log("v085 crash recovery checked (\(rc.1.count) failed)")
-        out["perf_runner"] = await perfChild()
+        let perf = await perfChild()
+        out["perf_runner"] = perf
+        // 0.8.6: a press after idle starts the re-warm pass; the speaker search uses 8-window batches.
+        if let press = (perf["dictation_after_idle_with_press"] as? [[String: Any]])?.first,
+           press["rewarm_started"] as? Bool != true {
+            fail.append("v086: a press after idle didn't start the Parakeet re-warm")
+        }
+        let cfg = DiarizerSetting.auto.config
+        out["v086_segmentation_batch"] = cfg.segmentation.batchSize
+        if cfg.segmentation.batchSize != 8 { fail.append("v086: segmentation batch \(cfg.segmentation.batchSize), want 8") }
+        do { try cfg.validate() } catch { fail.append("v086: diarizer config invalid: \(error)") }
         return (out, fail)
     }
 

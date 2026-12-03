@@ -155,6 +155,15 @@ enum SelfTest {
         FileHandle.standardError.write(("[selftest] " + s + "\n").data(using: .utf8)!)
     }
 
+    /// 0.8.6: a line on STDOUT, where Core ML prints its warnings without a newline ("E5RT …
+    /// zero shape error"), so a warning in the CI log sits right in front of the mark for the step
+    /// that caused it. Self-test runs only; a normal launch prints nothing.
+    nonisolated(unsafe) static var marksOn = CommandLine.arguments.contains("--selftest")
+    static func mark(_ step: String) {
+        guard marksOn else { return }
+        print("[mark] \(step)")
+    }
+
     static func argValue(_ name: String) -> String? {
         let a = CommandLine.arguments
         guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }

@@ -305,8 +305,10 @@ final class DictationController: ObservableObject {
         sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice,
                                                                person: store?.myPerson)
         let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
+        let rewarm = !DictationEngine.current.isWhisper
         liveConsumer = Task.detached(priority: .userInitiated) {
-            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts)
+            // 0.8.6: a press after a quiet spell re-warms Parakeet while you talk (not for Whisper).
+            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts, rewarm: rewarm)
             for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
         }
         hideWork?.cancel()

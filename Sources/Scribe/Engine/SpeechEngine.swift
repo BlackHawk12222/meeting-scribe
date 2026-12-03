@@ -58,6 +58,9 @@ struct DiarizerSetting: Hashable, Sendable {
 
     var config: OfflineDiarizerConfig {
         var c = OfflineDiarizerConfig()
+        // 0.8.6: 8 segmentation windows per Core ML call instead of 32. FluidAudio's docs: same
+        // output, about the same speed per window, peak memory ~100 MB instead of ~400 MB.
+        c.segmentation.batchSize = 8
         // One speaker at a time, so every word maps to exactly one person.
         c.exclusiveSegments = exclusive
         if let t = threshold { c.clusteringThreshold = t }
@@ -140,6 +143,18 @@ actor MeetingProgress {
             report?(transcriptDone ? "Writing notes…" : "Speakers found · transcribing…")
         }
     }
+}
+
+/// 0.8.6 perf probe: when each meeting phase ended (system uptime), so memory samples can be
+/// split per phase. A few entries per meeting; nothing reads it outside the probe.
+enum PhaseClock {
+    nonisolated(unsafe) private static var marks: [(String, Double)] = []
+    private static let lock = NSLock()
+    static func mark(_ name: String) {
+        let t = ProcessInfo.processInfo.systemUptime
+        lock.lock(); marks.append((name, t)); if marks.count > 64 { marks.removeFirst(marks.count - 64) }; lock.unlock()
+    }
+    static func take() -> [(String, Double)] { lock.lock(); defer { marks = []; lock.unlock() }; return marks }
 }
 
 /// What one dictation produced, plus timings (the self-test prints these).
@@ -260,6 +275,38 @@ actor SpeechEngine {
         }
     }
 
+    // MARK: Re-warm after idle (0.8.6)
+
+    /// When the dictation copy of Parakeet last ran (a dictation, a speculative pass, a warm-up).
+    private var lastDictationModelUse = Date.distantPast
+    private var rewarming = false
+    /// Idle longer than this → the press starts a short warm-up pass while you talk. Measured on
+    /// the GitHub runner (virtual Mac, no Neural Engine): the first dictation after ~90 s idle took
+    /// 1027 ms in Parakeet vs 283 ms right after (run 47129692366). A real Mac's Neural Engine may
+    /// differ; the pass costs one ~3 s inference and only runs once per idle stretch.
+    static let rewarmAfterIdle: TimeInterval = 20
+    private(set) var rewarmsStarted = 0
+
+    /// Called at the key press: if dictation sat idle, run Parakeet once on the warm-up clip in the
+    /// background so the pass after release is warm. Never blocks the press.
+    func rewarmIfIdle() {
+        guard let dictationAsr, !rewarming,
+              Date().timeIntervalSince(lastDictationModelUse) > Self.rewarmAfterIdle else { return }
+        rewarming = true
+        rewarmsStarted += 1
+        lastDictationModelUse = Date()
+        let audio = Self.cachedWarmupAudio
+        Task {
+            let t0 = Date()
+            var st = TdtDecoderState.make(decoderLayers: await dictationAsr.decoderLayerCount)
+            _ = try? await dictationAsr.transcribe(audio, decoderState: &st)
+            Perf.log.info("rewarm after idle (dictation): \(Date().timeIntervalSince(t0) * 1000, format: .fixed(precision: 0))ms")
+            self.rewarmDone()
+        }
+    }
+    private func rewarmDone() { rewarming = false; lastDictationModelUse = Date() }
+    private static let cachedWarmupAudio: [Float] = warmupAudio()
+
     // MARK: Waiting for the models (a dictation that started while they were loading)
 
     private var dictationWaiters: [CheckedContinuation<Void, Never>] = []
@@ -359,7 +406,8 @@ actor SpeechEngine {
     /// it always does one pass after release, so early Parakeet work would be wasted).
     private var liveEarlyEnabled = true
 
-    func liveVadStart(session: UUID? = nil, earlyParts: Bool = true) {
+    func liveVadStart(session: UUID? = nil, earlyParts: Bool = true, rewarm: Bool = false) {
+        if rewarm { rewarmIfIdle() }
         liveEarlyEnabled = earlyParts
         liveConfig = Self.segmentation()
         liveState = VadStreamState.initial()
@@ -473,6 +521,7 @@ actor SpeechEngine {
             return try await asr.transcribe(input, decoderState: &st)
         }
         tachys.speculation = TachysEngine.Speculation(cut: c, input: input, task: task, startedAt: Date())
+        lastDictationModelUse = Date()
         tachys.speculationsStarted += 1
         Perf.log.info("Tachys: speculative pass #\(self.tachys.speculationsStarted) on \(Double(c) / 16_000, format: .fixed(precision: 2))s while the key is held")
     }
@@ -514,6 +563,7 @@ actor SpeechEngine {
         var samples = rawSamples        // Tachys may end it 0.4 s after the last voice (below)
         let resolvedAsr = asrOverride ?? dictationAsr
         guard external != nil || resolvedAsr != nil else { throw EngineError.notReady }
+        defer { if external == nil { lastDictationModelUse = Date() } }
         // Live state from a different recording must never be used for this one.
         let live = requestedLive && (session == nil || session == liveSession)
         let audioSeconds = Double(samples.count) / 16_000
@@ -856,6 +906,7 @@ actor SpeechEngine {
             // path is warmed too, not only the encoder on silence.
             var st = TdtDecoderState.make(decoderLayers: await dictationAsr.decoderLayerCount)
             _ = try? await dictationAsr.transcribe(Self.warmupAudio(), decoderState: &st)
+            lastDictationModelUse = Date()
         }
         Perf.log.info("prewarm (dictation): \(Date().timeIntervalSince(t0) * 1000, format: .fixed(precision: 0))ms")
     }
@@ -1031,10 +1082,16 @@ actor SpeechEngine {
                 Task { await tracker.speakers(done, total) }
             }
         }
+        SelfTest.mark("meeting: speakers found")
+        PhaseClock.mark("speakers")
         let t = try await transcribeTracked(samples: samples, tracker: tracker)
+        SelfTest.mark("meeting: transcribed")
+        PhaseClock.mark("transcript")
         Perf.log.info("meeting \(Double(samples.count) / 16_000, format: .fixed(precision: 0))s: speakers \(d.seconds, format: .fixed(precision: 1))s, transcript \(t.seconds, format: .fixed(precision: 1))s, wall \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s")
         let segments = await wordsFirstSegments(d.segments, words: t.words, clusters: d.clusters,
                                                 samples: samples, enabled: wordsFirst ?? WordsFirst.enabled(for: samples))
+        SelfTest.mark("meeting: words-first done")
+        PhaseClock.mark("words-first")
         let utterances = Self.utterances(words: t.words, segments: segments)
         return Output(words: t.words, utterances: utterances, clusters: d.clusters,
                       diarizeSeconds: d.seconds, transcribeSeconds: t.seconds, rawSegments: segments)
