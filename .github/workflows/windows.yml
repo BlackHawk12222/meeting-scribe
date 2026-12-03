@@ -105,6 +105,7 @@ jobs:
           $res | ConvertTo-Json -Depth 5 | Tee-Object -FilePath ci-out\lid-test.json
           if (-not $res.runner -or -not $res.runner.pass) { throw "lid-close save/set/restore failed on the runner" }
           if (-not $res.limited -or -not $res.limited.pass) { Write-Host "::warning::lid-close change refused for the limited user (see ci-out/lid-test.json)" }
+          exit 0  # the limited user's exit code is only a warning
 
       - name: Over-the-air update (an older terminal install updates itself to this version, limited user)
         id: ota

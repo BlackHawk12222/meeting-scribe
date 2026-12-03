@@ -57,6 +57,7 @@ def main() -> int:
 
     work = Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
+    out = Path(a.out).resolve()
     # Not from windows/: `python -m scribe_win` there would import the checkout instead of the venv's copy.
     os.chdir(work)
     r: dict = {"new_version": new_version, "old_version": "0.0.9"}
@@ -85,6 +86,11 @@ def main() -> int:
     feed.write_text(json.dumps({"version": new_version, "zip": new_zip.as_uri()}), encoding="utf-8")
     cmd = [py, "-m", "scribe_win", "--update-now", "--no-relaunch", "--out", work / "now.json"]
     if a.limited:
+        # A real terminal install is made by the same user who runs it; here the runner made the venv, so let
+        # the limited test user (Users group) change it the way its owner could.
+        if os.name == "nt":
+            subprocess.run(["icacls", str(work), "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"],
+                           capture_output=True, text=True)
         cmd = [sys.executable, ROOT / "tests" / "run_limited.py", "--timeout", "120", "--"] + cmd
     t0 = time.time()
     p = run(cmd, env=env)
@@ -102,7 +108,7 @@ def main() -> int:
     r["after"] = run([py, "-m", "scribe_win", "--version"]).stdout.strip()
     r["pass"] = (r["old_install_exit"] == 0 and r["before"] == "0.0.9" and r["same_version_found"] is None
                  and bool(r["helper_result"] and r["helper_result"].get("ok")) and r["after"] == new_version)
-    Path(a.out).write_text(json.dumps(r, indent=1), encoding="utf-8")
+    out.write_text(json.dumps(r, indent=1), encoding="utf-8")
     print(json.dumps(r, indent=1))
     return 0 if r["pass"] else 1
 
