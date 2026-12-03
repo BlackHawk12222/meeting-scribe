@@ -773,11 +773,31 @@ class SettingsPage(Page):
         v.addWidget(c)
         c2 = Card("Startup")
         if packaged.is_packaged():
-            st = packaged.startup_state()
-            self.app.settings.start_at_login = st in ("enabled", "enabled_by_policy")
-            c2.add(self._check("Start Scribe when I sign in to Windows", "start_at_login", self.app.apply_start_at_login,
-                               "Off until you turn it on. No admin rights needed; you can also change it in "
-                               "Settings › Apps › Startup."))
+            st = packaged.startup_cached_state()
+            pending = self.app.startup_pending or st is None
+            if st is None:
+                self.app.request_packaged_startup()
+            if st != "unavailable:timeout":
+                cb = QCheckBox("Start Scribe when I sign in to Windows")
+                cb.setChecked(st in ("enabled", "enabled_by_policy"))
+                cb.setEnabled(not pending and st in ("enabled", "disabled"))
+
+                def changed(on):
+                    cb.setEnabled(False)
+                    self.app.apply_start_at_login(on)
+
+                cb.toggled.connect(changed)
+                c2.add(cb)
+            if pending:
+                c2.add(label("Checking the Windows startup setting…", "Meta", wrap=True))
+            elif st not in ("enabled", "disabled"):
+                detail = ("Windows did not answer in time. Manage this setting in Windows."
+                          if st == "unavailable:timeout" else
+                          "Scribe can’t change this setting here. Manage it in Windows.")
+                c2.add(label(detail, "Meta", wrap=True))
+            op = QPushButton("Open Startup apps")
+            op.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(packaged.STARTUP_SETTINGS_URL)))
+            c2.add(hbox(op, "stretch"))
         else:
             c2.add(self._check("Start Scribe when I sign in to Windows", "start_at_login", self.app.apply_start_at_login,
                                "Adds Scribe to your own startup list (HKEY_CURRENT_USER\\…\\Run). No admin rights needed; "

@@ -6,6 +6,7 @@ no-admin update swap script.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
 import json
@@ -17,12 +18,14 @@ import time
 import traceback
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scribe import meetings as mt  # noqa: E402
 from scribe import textpipe as tp  # noqa: E402
-from scribe import updater  # noqa: E402
+from scribe import entry, packaged, updater  # noqa: E402
 from scribe.history import History  # noqa: E402
 from scribe.hotkey import KeyLogic  # noqa: E402
 
@@ -209,6 +212,87 @@ def updater_download_checks_sha():
         assert (app / "Scribe.exe").read_bytes() == b"new exe"
         assert (app / "_internal" / "new.txt").exists() and (app / "_internal" / "keep.txt").exists()
         assert updater.pending(d / "updates") is None
+
+
+@case
+def startup_task_uses_winrt_awaitables():
+    task = SimpleNamespace(state=0)
+
+    async def enable():
+        task.state = 2
+        return task.state
+
+    def disable():
+        task.state = 0
+
+    task.request_enable_async = AsyncMock(side_effect=enable)
+    task.disable = disable
+    get = AsyncMock(return_value=task)
+    fake = SimpleNamespace(StartupTask=SimpleNamespace(get_async=get))
+    with patch.dict(sys.modules, {"winrt.windows.applicationmodel": fake}):
+        assert asyncio.run(packaged._startup_operation("state")) == "disabled"
+        assert asyncio.run(packaged._startup_operation("enable")) == "enabled"
+        assert asyncio.run(packaged._startup_operation("disable")) == "disabled"
+    assert get.await_count == 3
+    task.request_enable_async.assert_awaited_once()
+
+
+@case
+def startup_helper_enforces_deadline():
+    run = subprocess.run
+
+    def stalled_child(_cmd, **kwargs):
+        return run([sys.executable, "-c", "import time; time.sleep(20)"], **kwargs)
+
+    with patch.object(packaged, "is_packaged", return_value=True), \
+            patch.object(packaged.subprocess, "run", side_effect=stalled_child):
+        start = time.monotonic()
+        assert packaged._startup_call("state", timeout=0.3) == "unavailable:timeout"
+        assert time.monotonic() - start < 5
+
+
+@case
+def startup_timeout_latches_system_settings_fallback():
+    with patch.dict(packaged._cache, {}, clear=True), \
+            patch.object(packaged, "_startup_call", return_value="unavailable:timeout") as helper:
+        assert packaged.startup_cached_state() is None
+        assert packaged.startup_state() == "unavailable:timeout"
+        assert packaged.startup_state(refresh=True) == "unavailable:timeout"
+        assert packaged.startup_set(True) == "unavailable:timeout"
+        helper.assert_called_once_with("state")
+
+
+@case
+def diagnostics_have_native_watchdog_before_the_app():
+    assert entry._watchdog_limit(["--privcheck"]) == (35.0, "privcheck-hang.txt")
+    assert entry._watchdog_limit(["--smoke", "--seconds", "200"]) == (225.0, "hang.txt")
+    assert entry._watchdog_limit(["--smoke", "--seconds", "inf"]) == (145.0, "hang.txt")
+    assert entry._watchdog_limit(["--smoke", "--seconds", "1000"]) == (230.0, "hang.txt")
+    assert entry._watchdog_limit(["--version"]) is None
+    # PyDLL holds the GIL for a native call, unlike an ordinary Python sleep.
+    code = """
+import ctypes, sys
+from types import SimpleNamespace
+from scribe import entry
+
+def stuck(_):
+    if sys.platform == 'win32':
+        dll = ctypes.PyDLL('kernel32.dll')
+        dll.Sleep(20000)
+    else:
+        ctypes.PyDLL(None).sleep(20)
+
+sys.modules['scribe.app'] = SimpleNamespace(main=stuck)
+entry._watchdog_limit = lambda _: (0.5, 'watchdog-test.txt')
+entry.main(['--privcheck'])
+"""
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, "LOCALAPPDATA": scratch}
+        proc = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                              env=env, timeout=10, capture_output=True, check=False)
+        report = Path(scratch) / "Scribe" / "watchdog-test.txt"
+        assert proc.returncode == 1, (proc.returncode, proc.stderr)
+        assert "Timeout" in report.read_text(encoding="utf-8")
 
 
 def main() -> int:

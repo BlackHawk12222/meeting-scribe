@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import math
 import subprocess
 import sys
 import time
@@ -24,7 +25,6 @@ SAFER_LEVEL_OPEN = 1
 TokenIntegrityLevel = 25
 SE_GROUP_INTEGRITY = 0x20
 CREATE_UNICODE_ENVIRONMENT = 0x400
-INFINITE = 0xFFFFFFFF
 WAIT_TIMEOUT = 0x102
 
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -87,6 +87,14 @@ def run(argv: list[str], timeout: float) -> int:
     advapi32.CreateProcessWithTokenW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPWSTR,
                                                  wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
                                                  ctypes.POINTER(STARTUPINFO), ctypes.POINTER(PROCESS_INFORMATION)]
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     tok = limited_token()
     cmd = subprocess.list2cmdline(argv)
     si = STARTUPINFO()
@@ -112,18 +120,29 @@ def run(argv: list[str], timeout: float) -> int:
             print(f"could not start the program as a limited user (error {err})", flush=True)
             return 740 if err == 740 else 1
     print(f"started pid {pi.dwProcessId} as a limited (non-admin, medium integrity) user via {how}", flush=True)
-    t0 = time.time()
-    r = kernel32.WaitForSingleObject(pi.hProcess, int(timeout * 1000) if timeout else INFINITE)
-    if r == WAIT_TIMEOUT:
-        print(f"timeout after {timeout}s; killing", flush=True)
-        kernel32.TerminateProcess(pi.hProcess, 124)
-        kernel32.WaitForSingleObject(pi.hProcess, 5000)
-    code = wintypes.DWORD()
-    kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code))
-    kernel32.CloseHandle(pi.hProcess)
-    kernel32.CloseHandle(pi.hThread)
-    print(f"exit code {code.value} after {time.time() - t0:.1f}s", flush=True)
-    return int(code.value)
+    t0 = time.monotonic()
+    try:
+        r = kernel32.WaitForSingleObject(pi.hProcess, max(1, int(timeout * 1000)))
+        if r == WAIT_TIMEOUT:
+            print(f"timeout after {timeout}s; killing", flush=True)
+            if not kernel32.TerminateProcess(pi.hProcess, 124):
+                print(f"TerminateProcess failed: {ctypes.get_last_error()}", flush=True)
+            else:
+                kernel32.WaitForSingleObject(pi.hProcess, 5000)
+            return 124
+        if r != 0:
+            print(f"WaitForSingleObject failed: {ctypes.get_last_error()}", flush=True)
+            return 1
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code)):
+            print(f"GetExitCodeProcess failed: {ctypes.get_last_error()}", flush=True)
+            return 1
+        print(f"exit code {code.value} after {time.monotonic() - t0:.1f}s", flush=True)
+        return int(code.value)
+    finally:
+        kernel32.CloseHandle(pi.hProcess)
+        kernel32.CloseHandle(pi.hThread)
+
 
 
 def main() -> int:
@@ -135,8 +154,14 @@ def main() -> int:
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         p.error("no program given")
+    if not math.isfinite(a.timeout) or not 0 < a.timeout <= 86400:
+        p.error("--timeout must be finite and between 0 and 86400 seconds")
     if a.normal:
-        code = subprocess.call(cmd, timeout=a.timeout)
+        try:
+            code = subprocess.call(cmd, timeout=a.timeout)
+        except subprocess.TimeoutExpired:
+            print(f"timeout after {a.timeout}s; killed", flush=True)
+            return 124
         print(f"exit code {code}", flush=True)
         return code
     return run(cmd, a.timeout)

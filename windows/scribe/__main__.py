@@ -1,5 +1,5 @@
 import sys
 
-from scribe.app import main
+from scribe.entry import main
 
 sys.exit(main())

@@ -18,8 +18,11 @@ missing, start-at-login falls back to telling the user where to switch it on.
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import logging
+import subprocess
+import tempfile
 import os
 import sys
 from ctypes import wintypes
@@ -105,57 +108,95 @@ def visible_dir(p: Path) -> Path:
 STATE_NAMES = {0: "disabled", 1: "disabled_by_user", 2: "enabled", 3: "disabled_by_policy", 4: "enabled_by_policy"}
 
 
-STARTUP_TIMEOUT = 15.0
+STARTUP_TIMEOUT = 5.0
+STARTUP_WORKER_ARG = "--startup-task-worker"
+STARTUP_SETTINGS_URL = "ms-settings:startupapps"
 
 
-def _in_thread(fn, timeout: float = STARTUP_TIMEOUT) -> str:
-    """Run a StartupTask call on a fresh (MTA) thread and wait at most `timeout` seconds.
-    A blocking .get() on the caller's thread hung for 3 minutes in CI (run 46938998706)."""
-    import threading
-
-    box: dict = {}
-
-    def run():
-        try:
-            box["r"] = fn()
-        except Exception as e:  # noqa: BLE001
-            log.exception("startup task call failed")
-            box["r"] = f"unavailable:{e.__class__.__name__}"
-
-    th = threading.Thread(target=run, name="worker-startuptask", daemon=True)
-    th.start()
-    th.join(timeout)
-    if th.is_alive():
-        log.warning("startup task call timed out after %.0fs", timeout)
-        return "unavailable:timeout"
-    return box.get("r", "unknown")
-
-
-def _task():
+async def _startup_operation(action: str) -> str:
     from winrt.windows.applicationmodel import StartupTask  # type: ignore[import-not-found]
 
-    return StartupTask.get_async(STARTUP_TASK_ID).get()
+    task = await StartupTask.get_async(STARTUP_TASK_ID)
+    if action == "enable":
+        state = await task.request_enable_async()
+    else:
+        if action == "disable":
+            task.disable()
+        state = task.state
+    return STATE_NAMES.get(int(state), "unavailable:unknown_state")
+
+
+def startup_worker(action: str, out: str) -> int:
+    """Private CLI helper; a native WinRT stall must not pin the UI/diagnostic process's GIL."""
+    if action not in ("state", "enable", "disable"):
+        return 2
+
+    async def timed() -> str:
+        async with asyncio.timeout(STARTUP_TIMEOUT):
+            return await _startup_operation(action)
+
+    try:
+        if not is_packaged():
+            state = "unavailable:no_package_identity"
+        else:
+            from winrt.runtime import ApartmentType, init_apartment, uninit_apartment
+
+            init_apartment(ApartmentType.MULTI_THREADED)
+            try:
+                state = asyncio.run(timed())
+            finally:
+                uninit_apartment()
+    except TimeoutError:
+        state = "unavailable:timeout"
+    except Exception as e:  # noqa: BLE001
+        state = f"unavailable:{type(e).__name__}"
+    Path(out).write_text(state, encoding="utf-8")
+    return 0
+
+
+def _startup_call(action: str, timeout: float = STARTUP_TIMEOUT) -> str:
+    """Called off the Qt thread. The parent deadline also covers uncooperative WinRT cancellation."""
+    if not is_packaged():
+        return "unavailable:not_packaged"
+    try:
+        with tempfile.TemporaryDirectory(prefix="scribe-startup-") as tmp:
+            out = Path(tmp) / "result.txt"
+            cmd = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                cmd += ["-m", "scribe_win"]
+            cmd += [STARTUP_WORKER_ARG, action, str(out)]
+            subprocess.run(cmd, check=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            state = out.read_text(encoding="utf-8").strip()
+            if state in STATE_NAMES.values() or state.startswith("unavailable:"):
+                return state
+            return "unavailable:invalid_response"
+    except subprocess.TimeoutExpired:
+        log.warning("startup task helper timed out after %.0fs", timeout)
+        return "unavailable:timeout"
+    except (OSError, subprocess.CalledProcessError) as e:
+        log.warning("startup task helper unavailable: %s", e)
+        return f"unavailable:{type(e).__name__}"
+
+
+def startup_cached_state() -> str | None:
+    """Nonblocking access for the Settings pane; None means not checked yet."""
+    return _cache.get("startup")
 
 
 def startup_state(refresh: bool = False) -> str:
-    """enabled / disabled / disabled_by_user / ... or unavailable:<why> (cached; the Settings page asks often)."""
+    if _cache.get("startup") == "unavailable:timeout":
+        return _cache["startup"]
     if refresh or "startup" not in _cache:
-        _cache["startup"] = _in_thread(lambda: STATE_NAMES.get(int(_task().state), "unknown"))
+        _cache["startup"] = _startup_call("state")
     return _cache["startup"]
 
 
 def startup_set(on: bool) -> str:
-    """Turn the StartupTask on or off; returns the state afterwards (see startup_state)."""
-
-    def work():
-        t = _task()
-        if on:
-            return STATE_NAMES.get(int(t.request_enable_async().get()), "unknown")
-        t.disable()
-        return STATE_NAMES.get(int(t.state), "unknown")
-
-    _cache["startup"] = st = _in_thread(work)
-    return st
+    if _cache.get("startup") == "unavailable:timeout":
+        return _cache["startup"]
+    _cache["startup"] = state = _startup_call("enable" if on else "disable")
+    return state
 
 
 def launched_at_login() -> bool:

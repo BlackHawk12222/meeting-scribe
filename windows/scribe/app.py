@@ -96,6 +96,7 @@ class Controller:
         self._update_pending = None
         self.events: list[str] = []  # for the smoke test
         self.last_result: dict = {}
+        self.startup_pending = False
 
         class Bridge(QtCore.QObject):
             sig = QtCore.Signal(str, object)
@@ -182,6 +183,14 @@ class Controller:
             _, _, QtWidgets = _qt()
             QtWidgets.QMessageBox.warning(self.window, "Scribe", f"The meeting couldn't be processed:\n{payload}")
             self.window.refresh_current()
+        elif kind == "startup_task":
+            self.startup_pending = False
+            log.info("start at login (startup task): %s", payload)
+            if payload in packaged.STATE_NAMES.values():
+                self.settings.start_at_login = payload in ("enabled", "enabled_by_policy")
+                self.settings.save()
+            if self.window.current == "settings":
+                self.window.refresh_current()
         elif kind == "update_status":
             self.update_status = payload
             if self.window.current == "settings":
@@ -266,20 +275,24 @@ class Controller:
         self.save_settings()
         self.apply_theme_setting()
 
+    def request_packaged_startup(self, on: bool | None = None):
+        if self.startup_pending:
+            return
+        self.startup_pending = True
+
+        def work():
+            try:
+                state = packaged.startup_state() if on is None else packaged.startup_set(on)
+            except Exception:  # noqa: BLE001
+                log.exception("packaged startup request failed")
+                state = "unavailable:request"
+            self.post("startup_task", state)
+
+        threading.Thread(target=work, name="worker-startuptask", daemon=True).start()
+
     def apply_start_at_login(self, on: bool):
         if packaged.is_packaged():
-            # MSIX: the package's StartupTask (HKCU\\...\\Run writes would be virtualized away).
-            st = packaged.startup_set(on)
-            log.info("start at login (startup task) %s: %s", "on" if on else "off", st)
-            if on and st != "enabled":
-                self.settings.start_at_login = False
-                self.settings.save()
-                _, _, QtWidgets = _qt()
-                QtWidgets.QMessageBox.information(
-                    self.window, "Scribe",
-                    "Windows didn't let Scribe turn this on by itself"
-                    + (" because it was switched off in Startup apps" if st == "disabled_by_user" else "")
-                    + ". You can turn it on in Settings › Apps › Startup.")
+            self.request_packaged_startup(on)
             return
         ok = win32.run_at_login_set(on, win32.exe_command("--background"))
         log.info("start at login %s: %s", "on" if on else "off", "ok" if ok else "failed")
@@ -689,14 +702,15 @@ def privcheck(out: str | None) -> int:
     if packaged.is_packaged():
         res["data_dir"] = str(app_dir())
         res["data_dir_outside_view"] = str(packaged.visible_dir(app_dir()))
-        t0 = time.time()
+        t0 = time.monotonic()
         before = packaged.startup_state(refresh=True)
-        t1 = time.time()
-        on_st = packaged.startup_set(True)
-        t2 = time.time()
-        off_st = packaged.startup_set(False)
+        t1 = time.monotonic()
+        # Only probe the transition when initially off; preserve the user's prior setting.
+        on_st = packaged.startup_set(True) if before == "disabled" else "not_attempted"
+        t2 = time.monotonic()
+        off_st = packaged.startup_set(False) if on_st == "enabled" else "not_attempted"
         res["startup_task"] = {"before": before, "after_enable": on_st, "after_disable": off_st,
-                               "seconds": [round(t1 - t0, 2), round(t2 - t1, 2), round(time.time() - t2, 2)]}
+                               "seconds": [round(t1 - t0, 2), round(t2 - t1, 2), round(time.monotonic() - t2, 2)]}
         # reported, not part of pass: Windows may want the user's OK to enable it
         res["updater"] = "off (Microsoft Store updates the package)"
     else:
@@ -772,7 +786,7 @@ def _hard_exit(code: int) -> None:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    test_mode = any(a in ("--screenshots", "--smoke") for a in argv)
+    test_mode = any(a in ("--screenshots", "--smoke", "--privcheck") for a in argv)
     try:
         code = _main(argv)
     except SystemExit:
@@ -852,12 +866,6 @@ def _main(argv) -> int:
     qapp.setWindowIcon(app_icon())
     load_fonts()
 
-    if args.screenshots or args.smoke:
-        # Test modes: if the UI ever hangs, write every thread's stack to hang.txt and exit.
-        import faulthandler
-
-        _hang = open(app_dir() / "hang.txt", "w", encoding="utf-8")  # noqa: SIM115
-        faulthandler.dump_traceback_later(max(60.0, args.seconds + 30 if args.smoke else 200.0), exit=True, file=_hang)
     if args.screenshots:
         from .shots import take_screenshots
 
