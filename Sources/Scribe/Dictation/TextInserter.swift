@@ -202,6 +202,9 @@ enum TextInserter {
 
     /// Longest Scribe waits for the app to take the pasted text before deciding (0.8.3).
     nonisolated static let restoreMaxSeconds: Double = 3
+    /// 0.8.6: after the app first reads the promised text, wait at least this long before the old
+    /// clipboard goes back (it may read again while it finishes the paste).
+    nonisolated static let afterReadGraceMs = 600
 
     /// Modifier keys a real person can still be holding (⌘ ⌥ ⌃ ⇧ fn). Pure, unit-tested.
     nonisolated static func modifiersHeld(_ flags: CGEventFlags) -> Bool {
@@ -295,7 +298,13 @@ enum TextInserter {
                         _ = Self.write(text, to: pb, transient: false)
                         return "read=none kept=dictation"
                     }
-                    if readMs > delay - 150 { try? await Task.sleep(nanoseconds: 150_000_000) }
+                    // 0.8.6: the first read only STARTS the app's paste; give it time to finish.
+                    // Run 47135153658: Chrome's first read came at 621 ms, the old clipboard went
+                    // back at 900 ms, and the page got the OLD text (Chrome read again after the
+                    // restore). Now the restore waits until at least readMs + 600 ms.
+                    let readyAt = readMs + Self.afterReadGraceMs
+                    let waitedMs = Int(Date().timeIntervalSince(pressed) * 1000)
+                    if readyAt > waitedMs { try? await Task.sleep(nanoseconds: UInt64(readyAt - waitedMs) * 1_000_000) }
                     if pb.changeCount == pastedChange {
                         pb.clearContents()
                         if !restore.isEmpty { pb.writeObjects(restore) }
