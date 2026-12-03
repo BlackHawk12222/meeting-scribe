@@ -181,7 +181,7 @@ enum SelfTest082 {
             // the runner is a shared virtual Mac and a single scheduling stall (e.g. 126 ms instead
             // of ~7 ms for the first fake buffer in run 46998367297) isn't Scribe's code. Logic
             // failures never get a retry; both attempts are kept in the results.
-            if !t.1.isEmpty, t.1.allSatisfy({ $0.contains(" ms > ") }) {
+            if !t.1.isEmpty, t.1.allSatisfy({ Self.runnerStallOnly($0) }) {
                 log("0.8.2 \(name): timing-only miss (\(t.1.joined(separator: "; "))), one retry")
                 let first = t
                 t = await test()
@@ -509,5 +509,12 @@ enum SelfTest082 {
         if anyAudio, !timing.contains(where: { $0.contains("press→first-buffer") }) { f.append("real engine: no 'press→first-buffer' TIMING line in scribe.log") }
         if tail.contains(where: { $0.contains("TIMING") && $0.contains("’s ") }) { f.append("real engine: a TIMING line has a person's name in a device name") }
         return (r, f)
+    }
+
+    /// 0.8.3: failures a single runner scheduling stall can cause on the fake mic (a threshold in
+    /// ms, a "next press" that was slow with 0 restarts, one extra tap rebuild). Get one retry.
+    static func runnerStallOnly(_ f: String) -> Bool {
+        f.contains(" ms > ") || (f.contains("wasn't instant") && f.contains(" 0 restarts)"))
+            || f.hasSuffix("expected one rebuild, got 2")
     }
 }

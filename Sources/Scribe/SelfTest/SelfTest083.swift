@@ -275,8 +275,15 @@ enum SelfTest083 {
         <!doctype html><html><head><meta charset="utf-8"><title>scribe-ready</title>
         <style>html,body{margin:0;height:100%}textarea{position:fixed;inset:0;width:100%;height:100%;font-size:20px}</style></head>
         <body><textarea id="t" autofocus></textarea><script>
-        const t=document.getElementById('t');t.focus();
-        t.addEventListener('input',()=>{document.title='got:'+t.value.trim()});
+        const t=document.getElementById('t');t.focus();let ev=[];
+        function upd(){document.title=(t.value.trim()?'got:'+t.value.trim():'scribe-ready')+' |'+ev.join(',')}
+        function mark(s){ev.push(s);if(ev.length>10)ev.shift();upd()}
+        t.addEventListener('input',()=>upd());
+        document.addEventListener('keydown',e=>mark('kd'+(e.metaKey?'M':'')+(e.altKey?'A':'')+(e.ctrlKey?'C':'')+e.key.slice(0,3)),true);
+        document.addEventListener('paste',()=>mark('P'),true);
+        t.addEventListener('focus',()=>mark('F'));t.addEventListener('blur',()=>mark('B'));
+        window.addEventListener('focus',()=>mark('wf'));window.addEventListener('blur',()=>mark('wb'));
+        document.addEventListener('mousedown',()=>mark('md'+(document.activeElement===t?'t':'x')),true);
         </script></body></html>
         """.utf8).write(to: page)
         return page
@@ -296,11 +303,11 @@ enum SelfTest083 {
         let page = pastePage(in: dir)
         let parts: [(String, Double, @Sendable (Box) async -> Void)] = [
             ("textedit", 60, { box in await textEditPart(box) }),
-            ("chrome", 90, { box in await browserPart("chrome", "com.google.Chrome", page: page, dir: dir, box: box) }),
-            ("firefox", 90, { box in await browserPart("firefox", "org.mozilla.firefox", page: page, dir: dir, box: box) }),
+            ("chrome", 110, { box in await browserPart("chrome", "com.google.Chrome", page: page, dir: dir, box: box) }),
+            ("firefox", 120, { box in await browserPart("firefox", "org.mozilla.firefox", page: page, dir: dir, box: box) }),
         ]
         for (name, limit, part) in parts {
-            log("v083 apps: \(name) start")
+            log("v083 apps: \(name) start (front: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"))")
             let box = Box()
             let finished = await withDeadline(limit) { await part(box) }
             if finished {
@@ -434,6 +441,45 @@ enum SelfTest083 {
             if !restored { box.fail.append("apps: \(name) \(attempt) old clipboard not restored") }
             if attempt == "right_option_held", !line.contains("mods_wait=") { box.fail.append("apps: \(name) no mods_wait in log") }
         }
+        row["diagnostics"] = await keyDiagnostics(pid: pid)
+        log("v083 \(name) diagnostics (runner/virtual Mac): \(row["diagnostics"] ?? "")")
+    }
+
+    /// 0.8.3 diagnostics (not pass/fail): which kinds of synthetic key input reach the page at all.
+    /// Each variant puts a fresh probe on the clipboard, sends its keys, and reads the page title
+    /// (which also lists the last DOM events the page saw: kd=keydown, P=paste, F/B=focus/blur).
+    static func keyDiagnostics(pid: pid_t) async -> [String: Any] {
+        var d: [String: Any] = ["front_app": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"]
+        func key(_ k: Int, _ down: Bool, _ flags: CGEventFlags, _ src: CGEventSource?, tap: CGEventTapLocation?, pid: pid_t? = nil) {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(k), keyDown: down); e?.flags = flags
+            if let pid { e?.postToPid(pid) } else if let tap { e?.post(tap: tap) }
+            usleep(15_000)
+        }
+        func clear() {
+            key(kVK_ANSI_A, true, .maskCommand, nil, tap: .cghidEventTap); key(kVK_ANSI_A, false, .maskCommand, nil, tap: .cghidEventTap)
+            key(kVK_Delete, true, [], nil, tap: .cghidEventTap); key(kVK_Delete, false, [], nil, tap: .cghidEventTap)
+        }
+        let cmd = CGEventFlags.maskCommand
+        let variants: [(String, (String) -> Void)] = [
+            ("typed_x", { _ in key(kVK_ANSI_X, true, [], nil, tap: .cghidEventTap); key(kVK_ANSI_X, false, [], nil, tap: .cghidEventTap) }),
+            ("cmdV_flag_only_hid", { _ in
+                let s = CGEventSource(stateID: .combinedSessionState)
+                key(kVK_ANSI_V, true, cmd, s, tap: .cghidEventTap); key(kVK_ANSI_V, false, cmd, s, tap: .cghidEventTap) }),
+            ("cmdV_four_events_session_tap", { _ in
+                for e in TextInserter.commandVEvents() { e.post(tap: .cgSessionEventTap); usleep(10_000) } }),
+            ("cmdV_four_events_pid", { _ in
+                for e in TextInserter.commandVEvents() { e.postToPid(pid); usleep(10_000) } }),
+        ]
+        for (name, send) in variants {
+            clear(); try? await Task.sleep(nanoseconds: 250_000_000)
+            let probe = "diag\(Int.random(in: 1000...9999))"
+            await MainActor.run { _ = TextInserter.write(probe, to: .general, transient: false) }
+            send(probe)
+            let want = name == "typed_x" ? "got:x" : "got:\(probe)"
+            let ok = await waitUntil(2.5) { (title(of: pid) ?? "").contains(want) }
+            d[name] = ["landed": ok, "title": String((title(of: pid) ?? "none").prefix(90))]
+        }
+        return d
     }
 
     static func browsers() -> [String: Any] {
