@@ -49,13 +49,36 @@ final class HotkeyManager {
         registerToggle()
         // Key monitors only start receiving other apps' keys once Accessibility is granted.
         // Re-install them the moment that happens, so no relaunch is needed.
-        axTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let trusted = Permissions.accessibilityGranted
-                if trusted != self.installedWithAccessibility { self.installMonitors() }
-            }
+        // 0.8.4: macOS announces Accessibility changes ("com.apple.accessibility.api"), so the
+        // check runs then. The timer is only a backstop: every 2 s while Accessibility is off
+        // (waiting for you to turn it on), every 30 s once it's on — it used to wake Scribe every
+        // 2 s forever, even sitting idle in the menu bar.
+        axObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            // The new state is readable a moment after the announcement.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { self?.checkAccessibility() } }
         }
+        scheduleAXTimer()
+    }
+
+    private var axObserver: NSObjectProtocol?
+
+    private func checkAccessibility() {
+        let trusted = Permissions.accessibilityGranted
+        if trusted != installedWithAccessibility { installMonitors() }
+        scheduleAXTimer()
+    }
+
+    private func scheduleAXTimer() {
+        let interval: TimeInterval = installedWithAccessibility ? 30 : 2
+        if let t = axTimer, t.isValid, t.timeInterval == interval { return }
+        axTimer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkAccessibility() }
+        }
+        t.tolerance = interval / 4          // lets macOS batch this wakeup with others
+        RunLoop.main.add(t, forMode: .common)
+        axTimer = t
     }
 
     /// Call after the user changes the hotkey settings.

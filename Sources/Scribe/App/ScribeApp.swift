@@ -160,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     /// A downloaded update is swapped in when Scribe quits.
     func applicationWillTerminate(_ notification: Notification) {
+        Store.flushSaves()               // 0.8.4: the last save (it runs in the background) lands first
         MainActor.assumeIsolated { AppModel.shared.updater.installOnQuitIfReady() }
     }
     /// Closing the window keeps Scribe running in the menu bar (dictation keeps working).
