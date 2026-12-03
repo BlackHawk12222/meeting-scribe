@@ -342,6 +342,7 @@ enum SelfTest072 {
                 "text": res.text, "models_ready": ok,
             ] as [String: Any]
             if res.text.isEmpty { fail.append("dictation: no text from the buffered first press") }
+            SelfTest.mark("dictation: first press done")
         } catch {
             fail.append("dictation: \(error)")
             return (r, fail)
@@ -365,6 +366,7 @@ enum SelfTest072 {
             for _ in 0..<2 { w5.append(try await release(clip5)) }
             r["warm_release_to_text_2s_ms"] = w2
             r["warm_release_to_text_5s_ms"] = w5
+            SelfTest.mark("dictation: warm releases done")
         } catch { fail.append("dictation warm: \(error)") }
         // 4) Tachys (0.7.3 preview): speech, then 1 s of quiet while the key is still held. The
         //    speculative pass runs during the quiet; release should reuse it. Compared with Tachys
@@ -405,12 +407,14 @@ enum SelfTest072 {
                 if !same { fail.append("tachys \(name): text differs from the 0.7.2 path") }
             }
             r["tachys"] = tr
+            SelfTest.mark("dictation: tachys done")
         } catch { fail.append("tachys: \(error)") }
         if let before { UserDefaults.standard.set(before, forKey: tachysKey) } else { UserDefaults.standard.removeObject(forKey: tachysKey) }
         // 5) Tachys (0.7.2.3): how the first load above ran, then the parallel load against
         //    FluidAudio's serial load (same files, same configuration), alternating so neither gets
         //    all the warm-cache benefit, and the text from both must be identical.
         let firstLoad = await SpeechEngine.shared.lastParakeetLoad
+        SelfTest.mark("dictation: before the Parakeet reload test")
         r["first_load_mode"] = firstLoad
         if firstLoad.hasPrefix("serial (parallel failed") { fail.append("tachys load: parallel load failed (\(firstLoad))") }
         do {
