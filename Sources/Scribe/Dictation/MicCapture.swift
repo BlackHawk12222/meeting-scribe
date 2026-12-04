@@ -167,6 +167,9 @@ final class MicCapture: @unchecked Sendable {
     private var routeRemover: (() -> Void)?
     private var attempt = 0
     private var configRebuilds = 0
+    private var graphGeneration = 0
+    // A prepared graph can itself emit a configuration change. Warm once per idle period.
+    private var idleConfigWarmUsed = false
 
     // ---- under `lock` (the audio thread touches these too) ----
     private let lock = NSLock()
@@ -256,9 +259,14 @@ final class MicCapture: @unchecked Sendable {
 
     private func build(_ p: MicPlan, why: String) throws {
         let t0 = Date()
+        graphGeneration += 1
+        let generation = graphGeneration
         let info = try backend.build(p, onChunk: { [weak self] c in self?.handle(c) }, onConfigChange: { [weak self] in
             guard let self else { return }
-            self.queue.async { self.configChanged() }
+            self.queue.async {
+                guard generation == self.graphGeneration, self.builtPlan != nil else { return }
+                self.configChanged()
+            }
         })
         builtPlan = p
         needsRebuild = false
@@ -321,6 +329,7 @@ final class MicCapture: @unchecked Sendable {
     private func beginOnQueue(_ pressed: Date) throws {
         installRouteWatch()
         lingerGen += 1                                  // a pending linger stop no longer applies
+        idleConfigWarmUsed = false
         let p = currentPlan()
         let warm = backend.isRunning && !needsBuild(for: p)
         if !warm, needsBuild(for: p) { try build(p, why: "press") }
@@ -505,13 +514,14 @@ final class MicCapture: @unchecked Sendable {
         needsRebuild = true
         lock.lock(); let inTake = running; let myTake = take; let pressed = pressAt; lock.unlock()
         if engineWanted {
-            guard configRebuilds < Self.maxConfigRebuildsPerTake else {
-                if !backend.isRunning { try? backend.start() }
-                return
-            }
-            configRebuilds += 1
-            let p = currentPlan()
             if inTake {
+                guard !backend.isRunning, configRebuilds < Self.maxConfigRebuildsPerTake else { return }
+                configRebuilds += 1
+                var p = builtPlan ?? currentPlan()
+                if let id = p.device?.id {
+                    if env.inputs().contains(where: { $0.id == id }) { p.explicit = id != env.defaultID() }
+                    else { p = currentPlan() }
+                }
                 let at = pressed.map { Self.ms(Date().timeIntervalSince($0)) } ?? "?"
                 Self.log("TIMING \(name) take \(myTake): configuration change at \(at) after press → rebuilding the tap")
                 restart(p, why: "configuration change")
@@ -522,11 +532,20 @@ final class MicCapture: @unchecked Sendable {
                 backend.stop()
                 engineWanted = false
                 lock.lock(); ring.removeAll(keepingCapacity: true); lock.unlock()
-                scheduleIdleRebuild(why: "configuration change")
+                scheduleIdleConfigWarm()
             }
         } else {
-            scheduleIdleRebuild(why: "configuration change")
+            scheduleIdleConfigWarm()
         }
+    }
+
+    private func scheduleIdleConfigWarm() {
+        guard !idleConfigWarmUsed else {
+            Self.log("\(name) mic: further idle configuration changes deferred until the next take")
+            return
+        }
+        idleConfigWarmUsed = true
+        scheduleIdleRebuild(why: "configuration change")
     }
 
     /// The default input or the device list changed (Core Audio).
@@ -536,6 +555,7 @@ final class MicCapture: @unchecked Sendable {
         let p = currentPlan()
         let gone = built.device.map { d in !all.contains { $0.id == d.id } } ?? false
         guard p.key != built.key || gone else { return }
+        idleConfigWarmUsed = false
         needsRebuild = true
         lock.lock(); let inTake = running; let myTake = take; lock.unlock()
         if inTake {

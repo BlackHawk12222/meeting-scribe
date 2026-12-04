@@ -75,6 +75,11 @@ final class FakeMicBackend: MicBackend {
         cb?()
     }
 
+    func configCallback() -> (() -> Void)? {
+        lock.lock(); defer { lock.unlock() }
+        return onConfig
+    }
+
     private func ensureTimer() {
         lock.lock(); defer { lock.unlock() }
         guard timer == nil else { return }
@@ -174,6 +179,8 @@ enum SelfTest082 {
             ("fake_dead_usb_mic", { await deadUSB() }), ("fake_all_mics_dead", { await allDead() }),
             ("fake_bluetooth_slow_wake", { await bluetoothWake() }), ("fake_linger_preroll", { await lingerPreRoll() }),
             ("fake_route_change", { await routeChange() }),
+            ("fake_stale_config_callback", { await staleConfigCallback() }),
+            ("fake_idle_config_burst", { await idleConfigBurst() }),
         ]
         for (name, test) in tests {
             var t = await test()
@@ -323,6 +330,55 @@ enum SelfTest082 {
         if b.counts.builds != b1 { f.append("fake config change while idle: the press still rebuilt") }
         if x.isEmpty { f.append("fake config change while idle: no audio on the next press") }
         return (["rebuilt_before_press": b1 - b0, "press_to_first_buffer_ms": ms(s.pressToFirstBuffer), "samples": x.count], f)
+    }
+
+    static func staleConfigCallback() async -> ([String: Any], [String]) {
+        let (m, b, _) = fake()
+        m.prepare(); m.drain()
+        if let error = await start(m) { return ([:], ["fake stale config: start failed: \(error.localizedDescription)"]) }
+        defer { _ = m.stop() }
+        guard let fromA = b.configCallback() else { return ([:], ["fake stale config: no original callback"]) }
+        let initial = b.counts
+        b.fireConfigChange(); m.drain()
+        let afterReal = b.counts
+        guard afterReal.builds == initial.builds + 1, b.isRunning else {
+            return ([:], ["fake stale config: genuine stopped graph did not rebuild once"])
+        }
+        b.stop() // The replacement stopped, but its own notice has not arrived yet.
+        fromA(); m.drain()
+        let afterStale = b.counts
+        let ignored = afterStale.builds == afterReal.builds && afterStale.starts == afterReal.starts
+        b.fireConfigChange(); m.drain()
+        let recovered = b.counts.builds == afterStale.builds + 1 && b.isRunning
+        var failures: [String] = []
+        if !ignored { failures.append("fake stale config: retired graph rebuilt or started its replacement") }
+        if !recovered { failures.append("fake stale config: replacement did not recover from its own notice") }
+        return (["stale_ignored": ignored, "current_recovered": recovered], failures)
+    }
+
+    static func idleConfigBurst() async -> ([String: Any], [String]) {
+        let (m, b, _) = fake()
+        m.prepare(); m.drain()
+        let initial = b.counts.builds
+        b.fireConfigChange()
+        // Wait for the scheduled warm-up (and allow runner scheduling jitter).
+        for _ in 0..<15 {
+            if b.counts.builds > initial { break }
+            await sleep(0.1)
+        }
+        m.drain()
+        let first = b.counts.builds
+        b.fireConfigChange(); m.drain()
+        await sleep(0.55); m.drain()
+        let subsequent = b.counts.builds
+        if let error = await start(m) { return ([:], ["fake idle config burst: start failed: \(error.localizedDescription)"]) }
+        let resumed = b.isRunning && b.counts.builds == first + 1
+        _ = m.stop()
+        let bounded = first == initial + 1 && subsequent == first
+        var failures: [String] = []
+        if !bounded { failures.append("fake idle config burst: expected exactly one warm build before the press") }
+        if !resumed { failures.append("fake idle config burst: next take did not rebuild and start") }
+        return (["warm_build_bounded": bounded, "next_take_rebuilt": resumed], failures)
     }
 
     static func deadUSB() async -> ([String: Any], [String]) {

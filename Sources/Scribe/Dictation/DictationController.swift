@@ -389,8 +389,16 @@ final class DictationController: ObservableObject {
             let consumer = stopLiveFeed(cancel: false)
             guard Double(samples.count) / 16_000 >= Self.minimumHold else {
                 await SpeechEngine.shared.liveVadCancel()
-                state = .idle
-                overlay.hide()
+                guard mySession == session, state == .transcribing else { return }
+                if samples.isEmpty {
+                    let hint = Permissions.microphoneGranted
+                        ? "No mic audio. Check Settings › Dictation › Microphone."
+                        : "Allow the microphone in Settings"
+                    flash(.failed(hint))
+                } else {
+                    state = .idle
+                    overlay.hide()
+                }
                 return
             }
             await consumer?.value          // the live VAD has seen every slice (takes ~ms)
