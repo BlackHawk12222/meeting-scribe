@@ -125,6 +125,34 @@ enum Snapshot {
         for (name, view, dark) in nightShots {
             made += await serverCapture(view, size: nightSize, name: name, dir: dir, dark: dark, chrome: true)
         }
+        // 0.9.1.0 Scribe Pro (Stripe test mode): Settings › Plan on Free (signed out / signed in) and Pro,
+        // the upgrade sheet, a meeting on Free (smart notes locked). Invented states; the preview
+        // models never call a server.
+        let realPro = ProModel.shared
+        let realAccountForPlan = AccountModel.shared
+        for dark in [false, true] {
+            let sfx = dark ? "_dark" : "_light"
+            ProModel.shared = ProModel.preview(pro: false)
+            AccountModel.shared = AccountModel.preview(.signedOut)
+            made += await serverCapture(env(ContentView(section: .settings, settingsPane: .plan)), size: nightSize,
+                                        name: "S0910_plan_free_signed_out" + sfx, dir: dir, dark: dark, chrome: true)
+            AccountModel.shared = AccountModel.preview(.signedIn(email: "robin@sample.invalid"))
+            made += await serverCapture(env(ContentView(section: .settings, settingsPane: .plan)), size: nightSize,
+                                        name: "S0910_plan_free" + sfx, dir: dir, dark: dark, chrome: true)
+            made += await capture(env(ContentView(section: .settings, settingsPane: .plan)), size: NSSize(width: 1200, height: 1250),
+                                  name: "S0910_plan_free_full" + sfx, dir: dir, titled: false, dark: dark)
+            ProModel.shared = ProModel.preview(pro: true)
+            made += await serverCapture(env(ContentView(section: .settings, settingsPane: .plan)), size: nightSize,
+                                        name: "S0910_plan_pro" + sfx, dir: dir, dark: dark, chrome: true)
+            ProModel.shared = ProModel.preview(pro: false)
+            made += await serverCapture(env(UpgradeSheet(feature: .unlimitedDictation) {}),
+                                        size: NSSize(width: UpgradeSheet.size.width, height: UpgradeSheet.size.height),
+                                        name: "S0910_upgrade_sheet" + sfx, dir: dir, dark: dark)
+            made += await serverCapture(env(ContentView(initialSelection: .meeting(meetingID))), size: nightSize,
+                                        name: "S0910_meeting_free_smart_notes_locked" + sfx, dir: dir, dark: dark, chrome: true)
+        }
+        ProModel.shared = realPro
+        AccountModel.shared = realAccountForPlan
         // 0.7.3 "Learn from my fixes": the edit sheet (sample text).
         for dark in [false, true] {
             made += await serverCapture(env(EditTextSheet(title: "Edit dictation", original: "Ask zorvath to send teh robot notes before practice.") { _ in }),

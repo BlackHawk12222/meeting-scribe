@@ -1,0 +1,11 @@
+# Only the Edge Function settings Scribe needs (`supabase functions deploy <name>` reads these).
+# stripe-webhook is called by Stripe, which sends no Supabase JWT: it checks the Stripe-Signature
+# header itself. The other two need the signed-in user's token (checked again inside the function).
+[functions.stripe-webhook]
+verify_jwt = false
+
+[functions.create-checkout]
+verify_jwt = true
+
+[functions.customer-portal]
+verify_jwt = true

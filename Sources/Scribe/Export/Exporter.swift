@@ -13,6 +13,8 @@ import Foundation
 enum ExportFormat: String, CaseIterable, Identifiable {
     case txt, srt, md, pdf
     var id: String { rawValue }
+    /// 0.9.1.0: PDF and Markdown export are part of Pro (.txt and .srt stay free).
+    var needsPro: Bool { self == .pdf || self == .md }
     var label: String {
         switch self {
         case .txt: return "Plain text (.txt)"

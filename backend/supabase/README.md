@@ -86,3 +86,33 @@ with `SCRIBE_SUPABASE_URL` and `SCRIBE_SUPABASE_ANON_KEY` in the environment.
 - [ ] Privacy policy updated: what's stored (ciphertext, email, timestamps), voiceprints are
       opt-in biometric data, how to delete (Profile → Delete account and cloud data).
 - [ ] Sign in on two Macs with a test address; Sync now on both; delete the account.
+
+## Scribe Pro (0.9.0.2 preview, Stripe TEST MODE only)
+
+Pro is a Stripe subscription ($10/month or $96/year). The app never sees a Stripe key or a price
+id: it asks two Edge Functions for a link and reads its own row of `entitlements`.
+
+| Piece | What it does |
+| --- | --- |
+| `migrations/20261203000000_scribe_entitlements.sql` | `entitlements` (user_id, plan, status, pro_until, stripe_customer_id, stripe_subscription_id, updated_at). RLS: a user may **select** only their own row; no client may write (only the service role). |
+| `functions/create-checkout` | signed-in user + `{"plan":"monthly"\|"yearly"}` → Stripe Checkout Session (subscription mode, price looked up by lookup_key `scribe_pro_monthly` / `scribe_pro_yearly`, `client_reference_id` = user id) → `{url}`. Success / cancel go back to `scribe://checkout?...`. |
+| `functions/stripe-webhook` | verifies `Stripe-Signature` with `STRIPE_WEBHOOK_SECRET` (bad or old signature → 400), refuses live-mode events, handles `checkout.session.completed` and `customer.subscription.created/updated/deleted`, re-reads the customer's subscriptions and upserts the row. Deployed with `verify_jwt = false` (config.toml). |
+| `functions/customer-portal` | signed-in user → Stripe Billing Portal link (cancel, switch monthly/yearly, card, invoices) using the portal configuration with `metadata.app = scribe`. |
+| `functions/_shared/scribe.ts` | REST helpers, the signature check, a guard that refuses any key that isn't `sk_test_`/`rk_test_`. `deno test functions/_shared/scribe_test.ts` checks the signature scheme offline. |
+
+Function secrets (Dashboard → Edge Functions → Secrets, or `supabase secrets set`):
+`STRIPE_SECRET_KEY` (test key) and `STRIPE_WEBHOOK_SECRET` (the endpoint's `whsec_…`).
+`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` are provided by Supabase.
+
+Stripe (test mode): a webhook endpoint at `https://<ref>.supabase.co/functions/v1/stripe-webhook`
+for the four events above (API version 2024-06-20), and a Billing Portal configuration tagged
+`metadata.app = scribe`.
+
+Deploy: `supabase functions deploy create-checkout customer-portal stripe-webhook` (needs a
+Supabase access token), or paste into the dashboard editor. A one-line dashboard function that
+imports this repo's file at a pinned commit works too, e.g.
+`import "https://raw.githubusercontent.com/<owner>/meeting-scribe/<commit>/backend/supabase/functions/stripe-webhook/index.ts";`
+
+Before real charges: a Stripe account owned by an adult, live keys set only as function secrets,
+a new live webhook endpoint + portal configuration, and the test-mode guard in `_shared/scribe.ts`
+changed on purpose.

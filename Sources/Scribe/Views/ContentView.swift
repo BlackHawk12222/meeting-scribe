@@ -63,6 +63,8 @@ struct ContentView: View {
     @EnvironmentObject var dictation: DictationController
     @EnvironmentObject var models: ModelStore
     @AppStorage("onboarded") private var onboarded = false
+    /// 0.9.1.0 Scribe Pro: the upgrade sheet + "show Settings › Plan" after a checkout.
+    @ObservedObject private var pro = ProModel.shared
     @State private var section: NavSection
     @State private var selectedMeeting: UUID?
     @State private var query = ""
@@ -138,6 +140,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showMeetingMicPreflight) {
             MeetingMicPreflight(inputs: model.savedMeetingMics, start: model.startReviewedMeeting)
+        }
+        .sheet(item: $pro.prompt) { f in
+            UpgradeSheet(feature: f) { pro.prompt = nil }
+        }
+        .onChange(of: pro.openPlanRequest) { _, on in
+            if on { settingsTarget = .plan; section = .settings; pro.openPlanRequest = false }
         }
         .onChange(of: model.justRecordedMeeting) { _, id in
             if let id { selectedMeeting = id; section = .meetings }

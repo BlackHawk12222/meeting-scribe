@@ -24,7 +24,8 @@ struct LiveMeetingView: View {
     private var elapsed: TimeInterval { preview?.elapsed ?? recorder.elapsed }
     private var tooLoud: Bool { preview.map { $0.tooLoud } ?? recorder.tooLoud }
     @AppStorage(LiveTranscript.settingKey) private var showLive = true
-    private var liveOn: Bool { preview.map { $0.liveText != nil } ?? showLive }
+    /// 0.9.1.0: the live transcript is part of Pro.
+    private var liveOn: Bool { preview.map { $0.liveText != nil } ?? (showLive && ProModel.shared.isPro) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

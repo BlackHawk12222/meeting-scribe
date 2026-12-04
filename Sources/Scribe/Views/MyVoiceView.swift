@@ -156,7 +156,8 @@ struct MyVoiceCard: View {
 
     private var setup: some View {
         SettingRow(title: "My voice", detail: "Teach Scribe your voice so meetings know it's you") {
-            Button("Set up…") { enrolling = true }
+            // 0.9.1.0: My voice training is part of Pro (Delete always works).
+            Button("Set up…") { if ProModel.shared.isPro { enrolling = true } else { ProModel.shared.ask(.myVoice) } }
                 .buttonStyle(NightButtonStyle(kind: .primary, height: 32))
                 .accessibilityHint("Read six short lines out loud")
         }
@@ -177,7 +178,7 @@ struct MyVoiceCard: View {
                     }
                 }
                 Spacer(minLength: 10)
-                Button { rec.start(.train, store: store) } label: { Label("Train it more", systemImage: "plus.circle") }
+                Button { if ProModel.shared.isPro { rec.start(.train, store: store) } else { ProModel.shared.ask(.myVoice) } } label: { Label("Train it more", systemImage: "plus.circle") }
                     .buttonStyle(NightButtonStyle(kind: .secondary, height: 32))
                     .disabled(busy)
                 Button { rec.start(.test, store: store) } label: { Label("Test it", systemImage: "waveform") }
@@ -191,7 +192,7 @@ struct MyVoiceCard: View {
             }
             NightDivider()
             HStack(spacing: 8) {
-                Button("Re-record from scratch") { rec.cancel(); reRecording = true }
+                Button("Re-record from scratch") { rec.cancel(); if ProModel.shared.isPro { reRecording = true } else { ProModel.shared.ask(.myVoice) } }
                     .buttonStyle(NightButtonStyle(kind: .ghost, height: 28))
                 Spacer()
                 Button("Delete my voice") { confirmDelete = true }

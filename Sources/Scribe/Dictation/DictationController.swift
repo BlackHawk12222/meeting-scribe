@@ -136,6 +136,9 @@ final class DictationController: ObservableObject {
     /// Two taps closer than this = hands-free.
     static let doubleTapWindow: TimeInterval = 0.45
 
+    /// 0.9.1.0: the capsule message when the Free week's words are used up.
+    static let limitMessage = "Free limit: 10,000 words this week"
+
     /// Holding less than this = an accidental tap: ignored (Handy uses 300 ms too).
     static let minimumHold: TimeInterval = 0.3
     /// Safety limit so a stuck key can't record forever.
@@ -269,6 +272,13 @@ final class DictationController: ObservableObject {
             flash(.failed("A meeting is recording"))
             return
         }
+        // 0.9.1.0: Free includes 10,000 words a week. A NEW dictation is refused before you say
+        // anything, so no spoken words are ever lost (the one that crossed the limit was typed).
+        if let store, PlanGate.dictationBlocked(wordsThisWeek: store.dictationStats.wordsThisWeek, pro: ProModel.shared.isPro) {
+            flash(.failed(Self.limitMessage))
+            ProModel.shared.ask(.unlimitedDictation)
+            return
+        }
         guard Permissions.microphoneGranted else {
             Task {
                 _ = await Recorder.requestPermission()
@@ -307,7 +317,8 @@ final class DictationController: ObservableObject {
         }
         // 0.8.1: version line in scribe.log at the start of each dictation (off the main thread).
         DispatchQueue.global(qos: .utility).async { AppLog.logVersion("dictation start") }
-        sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice,
+        // 0.9.1.0: Only my voice is part of Pro.
+        sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice && ProModel.shared.isPro,
                                                                person: store?.myPerson)
         let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
         let rewarm = !DictationEngine.current.isWhisper
@@ -414,7 +425,13 @@ final class DictationController: ObservableObject {
                                            latencySeconds: Date().timeIntervalSince(released),
                                            appBundleID: target?.bundleID, appName: target?.appName,
                                            style: style.rawValue)
+                let wordsBefore = store?.dictationStats.wordsThisWeek ?? 0
                 store?.addDictation(entry)
+                // 0.9.1.0: this dictation crossed the Free weekly limit. It was typed in full above;
+                // only now does the upgrade prompt show.
+                let crossed = PlanGate.crossedLimit(before: wordsBefore, after: store?.dictationStats.wordsThisWeek ?? 0,
+                                                    pro: ProModel.shared.isPro)
+                if crossed { ProModel.shared.ask(.unlimitedDictation) }
                 // 0.7.3: only with Settings › Models › "Save my corrections" on (off by default):
                 // keep this clip locally so a later correction can pair it with the fixed text.
                 if CorrectionStore.enabled, let base = store?.folder {
