@@ -89,7 +89,8 @@ final class ProModel: ObservableObject {
         Task { await refresh() }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { Task { await self?.refresh() } }
+            let model = self
+            Task { @MainActor in await model?.refresh() }
         }
         // After a sign-in (or out), read the plan again.
         AccountModel.shared.$phase.removeDuplicates().dropFirst().sink { [weak self] _ in
