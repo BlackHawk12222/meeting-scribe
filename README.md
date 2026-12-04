@@ -236,3 +236,19 @@ every screen, the recording overlay and the icons.
 Dictation design inspired by **Handy** (MIT, © 2025 CJ Pais) — full notice in the app's About screen.
 FluidAudio (Apache-2.0); Parakeet TDT v2/v3 (CC-BY-4.0, NVIDIA); Silero VAD (MIT); pyannote Community-1 +
 WeSpeaker Core ML conversions (CC-BY-4.0); LibriSpeech + AMI audio used only by the self-test (CC-BY-4.0).
+
+### Assigning microphones before a meeting (Mac)
+
+In **Settings → Mic Setup**, add each device or input channel, then click **Listen** and
+talk for three seconds. Scribe plays a short local sample after that input closes.
+Type the person's name, or leave it blank to keep an ambient backup out of the transcript.
+Pressing Record opens the setup again to review assignments for that meeting, or you can
+choose your usual single mic. Named inputs are transcribed separately after you stop and
+merged by timestamp. Hardware isolation and close placement still matter; acoustic spill
+can be picked up by another person's microphone. The sound from the Mac is optional.
+
+For a LARK A1 pair, select **Stereo** in LarkSound, then check both channels separately.
+Mono combines both people before Scribe receives the recording. On Mac, Apple's **Standard**,
+**Voice Isolation**, and **Wide Spectrum** are system-controlled and depend on the app and
+route. Scribe does not override these per physical input or claim that the raw assigned
+channels are voice isolated. Use the system Mic Mode control when it is available.

@@ -36,15 +36,22 @@ final class Recorder: ObservableObject {
     @Published private(set) var systemAudioActive = false
     /// 0.7.5: what's wrong with a source right now (nil = fine). Shown on the live meeting view.
     @Published private(set) var problem: AudioProblem?
+    private var assignedCapture: AssignedMicCapture?
+    private(set) var isFinishing = false
+    private(set) var usesAssignedInputs = false
+    private(set) var finishedAssignedTracks: [AssignedMicTrack] = []
+    private(set) var finishedAssignedSystemTrack: URL?
+    private(set) var finishedAssignedIssues: [String] = []
 
     enum AudioProblem: Equatable {
-        case micSilent, micNoAudio, micDenied, systemSilent, systemFailed(String)
+        case micSilent, micNoAudio, micDenied, systemSilent, systemFailed(String), assignedMicLost(String)
 
         var title: String {
             switch self {
             case .micSilent: return "Scribe isn't hearing the microphone"
             case .micNoAudio: return "The microphone stopped sending audio"
             case .micDenied: return "Scribe can't use the microphone"
+            case .assignedMicLost: return "An assigned microphone stopped sending audio"
             case .systemSilent: return "Scribe can't hear the Mac's sound"
             case .systemFailed: return "Scribe couldn't record the Mac's sound"
             }
@@ -54,6 +61,7 @@ final class Recorder: ObservableObject {
             case .micSilent: return "It has recorded pure silence for over 10 seconds. Check that Scribe is allowed in Microphone settings and that the input isn't muted."
             case .micNoAudio: return "Check the input device in Sound settings, or stop and start the meeting again."
             case .micDenied: return "Turn on Scribe in System Settings › Privacy & Security › Microphone."
+            case .assignedMicLost(let name): return "\(name). The other microphones will keep recording. Scribe will not switch this speaker to another mic."
             case .systemSilent: return "If a call is playing, allow Scribe under System Audio Recording Only in Settings. Until then only your microphone is recorded."
             case .systemFailed(let why): return "Only the microphone is being recorded (\(why))."
             }
@@ -62,7 +70,7 @@ final class Recorder: ObservableObject {
             switch self {
             case .micSilent, .micDenied: return .microphone
             case .systemSilent, .systemFailed: return .systemAudio
-            case .micNoAudio: return nil
+            case .micNoAudio, .assignedMicLost: return nil
             }
         }
     }
@@ -103,35 +111,57 @@ final class Recorder: ObservableObject {
     /// Settings › Meetings › "Also record the Mac's sound" (default on).
     static var recordSystemAudio: Bool { UserDefaults.standard.object(forKey: "meetingSystemAudio") as? Bool ?? true }
 
-    func start(to url: URL, noiseCleanup: Bool) throws {
+    func start(to url: URL, noiseCleanup: Bool, assignments: [MeetingMicAssignment] = []) throws {
+        guard !isRecording, !isFinishing else { throw AssignedMicError.alreadyRunning }
+        finishedAssignedTracks = []
+        finishedAssignedSystemTrack = nil
+        finishedAssignedIssues = []
+        usesAssignedInputs = false
         problem = nil
         wantsNoiseCleanup = noiseCleanup
         vpFallbackDone = false
         forceSystemMic = false
         micMonitor.reset(); systemMonitor.reset(); clock.reset()
         noiseMeter.reset(); tooLoud = false
-        let file = try AVAudioFile(forWriting: url, settings: MeetingMixer.wavSettings,
-                                   commonFormat: .pcmFormatFloat32, interleaved: false)
-        self.file = file
-        self.currentURL = url
-        AppLog.logVersion("meeting start")      // 0.8.1
-        AppLog.log("meeting start: mic=\(Permissions.micName(AVCaptureDevice.authorizationStatus(for: .audio))) noiseCleanup=\(noiseCleanup) systemAudio=\(Self.recordSystemAudio) (\(Permissions.systemAudioStatus().rawValue))")
-        do {
-            try startMic(voiceProcessing: noiseCleanup)
-        } catch {
-            AppLog.log("meeting mic start failed: \(error.localizedDescription)")
-            if noiseCleanup {
-                // Voice processing can't run on some devices: record without it.
-                try startMic(voiceProcessing: false)
-                vpFallbackDone = true
-            } else {
-                self.file = nil
+        currentURL = url
+        if assignments.isEmpty {
+            let file = try AVAudioFile(forWriting: url, settings: MeetingMixer.wavSettings,
+                                       commonFormat: .pcmFormatFloat32, interleaved: false)
+            self.file = file
+            AppLog.logVersion("meeting start")      // 0.8.1
+            AppLog.log("meeting start: mic=\(Permissions.micName(AVCaptureDevice.authorizationStatus(for: .audio))) noiseCleanup=\(noiseCleanup) systemAudio=\(Self.recordSystemAudio) (\(Permissions.systemAudioStatus().rawValue))")
+            do {
+                try startMic(voiceProcessing: noiseCleanup)
+            } catch {
+                AppLog.log("meeting mic start failed: \(error.localizedDescription)")
+                if noiseCleanup {
+                    // Voice processing can't run on some devices: record without it.
+                    try startMic(voiceProcessing: false)
+                    vpFallbackDone = true
+                } else {
+                    self.file = nil
+                    throw error
+                }
+            }
+        } else {
+            let capture = AssignedMicCapture()
+            let folder = url.deletingLastPathComponent()
+                .appendingPathComponent("assigned-mics", isDirectory: true)
+                .appendingPathComponent(url.deletingPathExtension().lastPathComponent, isDirectory: true)
+            do {
+                try capture.start(assignments, directory: folder)
+            } catch {
+                currentURL = nil
                 throw error
             }
+            clock.markMicOrigin(capture.startedAt)
+            assignedCapture = capture
+            usesAssignedInputs = true
+            noiseCleanupActive = false
         }
         if Self.recordSystemAudio { startSystemAudio(next: url) }
 
-        startDate = Date()
+        startDate = assignedCapture?.startedAt ?? Date()
         elapsed = 0
         isRecording = true
         timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -305,6 +335,16 @@ final class Recorder: ObservableObject {
 
     private func watchdog() {
         guard isRecording else { return }
+        if let capture = assignedCapture {
+            level = capture.level
+            if let disconnected = capture.lostInput {
+                problem = .assignedMicLost(disconnected)
+            } else {
+                if case .assignedMicLost? = problem { problem = nil }
+                watchSystemAudio()
+            }
+            return
+        }
         let mic = micMonitor.snapshot()
         // 0.7.7: an explicitly selected (non-default) mic that sends NO buffers for 1.5 s: restart
         // once on the system default path (logged), before the 3 s "no audio" banner.
@@ -341,6 +381,10 @@ final class Recorder: ObservableObject {
             problem = nil
             AppLog.log("meeting: mic audio back")
         }
+        watchSystemAudio()
+    }
+
+    private func watchSystemAudio() {
         if systemAudioActive {
             let sys = systemMonitor.snapshot()
             let status = Permissions.systemAudioStatus()
@@ -363,11 +407,20 @@ final class Recorder: ObservableObject {
     /// Stop now (the UI updates at once), then mix the Mac's sound into the meeting file off the
     /// main thread. Returns the file + its length in seconds.
     func finish() async -> (URL, TimeInterval)? {
-        guard isRecording, let url = currentURL else { return nil }
+        guard isRecording, !isFinishing, let url = currentURL else { return nil }
+        isFinishing = true
+        defer { isFinishing = false }
+        let wasAssigned = usesAssignedInputs
+        if let capture = assignedCapture {
+            finishedAssignedTracks = capture.stop()
+            finishedAssignedIssues = capture.lastIssues
+            assignedCapture = nil
+        }
+        usesAssignedInputs = false
         stopMicEngine()
         stopSystemAudio()
         timer?.invalidate()
-        let duration = elapsed
+        let duration = wasAssigned ? max(elapsed, startDate.map { Date().timeIntervalSince($0) } ?? 0) : elapsed
         file = nil                       // closing the AVAudioFile finishes the WAV header
         isRecording = false
         level = 0
@@ -375,6 +428,49 @@ final class Recorder: ObservableObject {
         problem = nil
         let mic = micMonitor.snapshot(), sys = systemMonitor.snapshot()
         AppLog.log("meeting stop: \(Int(duration)) s; mic \(String(format: "%.0f", mic.seconds)) s peak \(String(format: "%.4f", mic.loudest)); system \(String(format: "%.0f", sys.seconds)) s peak \(String(format: "%.4f", sys.loudest))")
+        if wasAssigned {
+            let source = systemURL
+            systemURL = nil
+            let trackURLs = finishedAssignedTracks.map(\.url)
+            let offset = clock.systemOffset
+            let callURL = CallSplit.sidecarURL(for: url)
+            let hasSound = sys.loudest >= SourceMonitor.silenceFloor
+            let result = await Task.detached(priority: .userInitiated) { () -> (mixed: Bool, keptSystem: Bool) in
+                defer {
+                    if let source { try? FileManager.default.removeItem(at: source) }
+                }
+                var keptSystem = false
+                if let source, hasSound {
+                    do {
+                        try AssignedMicMix.alignSystem(source, offset: offset, to: callURL)
+                        keptSystem = true
+                    } catch {
+                        try? FileManager.default.removeItem(at: callURL)
+                        AppLog.log("assigned meeting: keeping the system audio failed: \(error.localizedDescription)")
+                    }
+                }
+                do {
+                    try AssignedMicMix.playback(trackURLs + (keptSystem ? [callURL] : []), to: url)
+                    return (true, keptSystem)
+                } catch {
+                    AppLog.log("assigned meeting: could not mix the playback file: \(error.localizedDescription)")
+                    try? FileManager.default.removeItem(at: url)
+                    if let fallback = trackURLs.first ?? (keptSystem ? callURL : nil) {
+                        // An intact source is better than an absent play button; isolated files
+                        // are preserved for transcription in either case.
+                        do {
+                            try FileManager.default.copyItem(at: fallback, to: url)
+                            return (true, keptSystem)
+                        } catch {
+                            AppLog.log("assigned meeting: playback fallback failed: \(error.localizedDescription)")
+                        }
+                    }
+                    return (false, keptSystem)
+                }
+            }.value
+            finishedAssignedSystemTrack = result.keptSystem ? callURL : nil
+            return result.mixed ? (url, duration) : nil
+        }
         guard let sURL = systemURL else { return (url, duration) }
         systemURL = nil
         let offset = clock.systemOffset
@@ -435,6 +531,10 @@ final class RecordingClock: @unchecked Sendable {
         let pad = gap > 8_000 ? gap : 0
         micFrames += pad + frames
         return pad
+    }
+
+    func markMicOrigin(_ date: Date) {
+        lock.lock(); micStart = date; lock.unlock()
     }
 
     func markSystemStart(now: Date = Date()) {

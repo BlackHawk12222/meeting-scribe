@@ -229,7 +229,7 @@ struct MeetingDetailView: View {
             }
             .buttonStyle(MenuRowStyle())
             .disabled(!store.engineReady || m.status == .processing)
-            if m.status == .done {
+            if m.status == .done && m.assignedMicTracks == nil {
                 NightDivider().padding(.vertical, 4)
                 HStack {
                     Text("People talking").font(.nightSecondary).foregroundStyle(Night.text2)

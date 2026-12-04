@@ -11,18 +11,19 @@ import ServiceManagement
 import AVFoundation
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, dictation, meetings, vocabulary, learning, models, updates
+    case general, dictation, meetings, micSetup, vocabulary, learning, models, updates
     /// 0.7.3.1: Settings › General › Credits & licenses (a sub-page; not in the section list).
     case credits
 
     /// The section list (Credits & licenses opens from General).
-    static let sidebar: [SettingsPane] = [.general, .dictation, .meetings, .vocabulary, .learning, .models, .updates]
+    static let sidebar: [SettingsPane] = [.general, .dictation, .meetings, .micSetup, .vocabulary, .learning, .models, .updates]
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "General"
         case .dictation: return "Dictation"
         case .meetings: return "Meetings"
+        case .micSetup: return "Mic Setup"
         case .vocabulary: return "Vocabulary"
         case .learning: return "Learning"
         case .models: return "Models"
@@ -35,6 +36,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .dictation: return "mic"
         case .meetings: return "waveform"
+        case .micSetup: return "mic.and.signal.meter"
         case .vocabulary: return "character.book.closed"
         case .learning: return "sparkles"
         case .models: return "cpu"
@@ -47,6 +49,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: return "How Scribe looks and starts."
         case .dictation: return "How you talk to type, and where the capsule sits."
         case .meetings: return "Recording, notes, and where they're saved."
+        case .micSetup: return "Add microphones and test what each one hears."
         case .vocabulary: return "Words Scribe should spell your way."
         case .learning: return "What Scribe picked up from your fixes. It all stays on this Mac."
         case .models: return "What runs on this Mac."
@@ -69,6 +72,7 @@ struct SettingsView: View {
 /// 0.7.3 "Poster" Settings: a section list on the sidebar color (icon + name) and the pane on the
 /// right with a big title, a one-line description and hairline-labeled groups of rows.
 struct SettingsPage: View {
+    @EnvironmentObject private var app: AppModel
     @State private var pane: SettingsPane
     var inWindow: Bool
 
@@ -131,6 +135,9 @@ struct SettingsPage: View {
                 MeetingsSettingsTab()
                 SyncSettingsTab()
             }
+        case .micSetup:
+            MeetingMicSetup(assignments: $app.savedMeetingMics,
+                            unavailable: app.recorder.isRecording || app.dictation.state.isBusy)
         case .vocabulary: VocabularySettingsTab()
         case .learning: LearningSettingsTab()
         case .models: ModelSettingsTab()

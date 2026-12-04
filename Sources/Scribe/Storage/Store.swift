@@ -262,11 +262,21 @@ final class Store: ObservableObject {
     }
 
     @discardableResult
-    func addMeeting(audioURL: URL, duration: Double, title: String? = nil) -> Meeting {
+    func addMeeting(audioURL: URL, duration: Double, title: String? = nil,
+                    assignedMicTracks: [AssignedMicTrack] = []) -> Meeting {
         let f = DateFormatter()
         f.dateFormat = "EEE MMM d, h:mm a"
-        let m = Meeting(title: title ?? "Meeting – \(f.string(from: Date()))", date: Date(),
+        var m = Meeting(title: title ?? "Meeting – \(f.string(from: Date()))", date: Date(),
                         duration: duration, audioFileName: audioURL.lastPathComponent)
+        if !assignedMicTracks.isEmpty {
+            let root = audioFolder.standardizedFileURL.path + "/"
+            m.assignedMicTracks = assignedMicTracks.compactMap { track in
+                let path = track.url.standardizedFileURL.path
+                guard path.hasPrefix(root) else { return nil }
+                return SavedMeetingInput(fileName: String(path.dropFirst(root.count)),
+                                         speakerName: track.assignment.speakerName)
+            }
+        }
         meetings.insert(m, at: 0)
         save()
         Self.flushSaves()            // 0.8.5: a new meeting is on disk before anything else happens
@@ -280,7 +290,7 @@ final class Store: ObservableObject {
     /// Transcribe + find speakers + match them to the voice library.
     func process(_ id: UUID) async {
         guard engineReady, index(of: id) != nil else { return }
-        if !meetingModelsReady {
+        if meetings.first(where: { $0.id == id })?.assignedMicTracks == nil && !meetingModelsReady {
             if let i = index(of: id) { progressText[id] = "Getting the speaker models (one time)…"; meetings[i].status = .processing }
             guard await prepareMeetingModels() else {
                 if let i = index(of: id) {
@@ -306,6 +316,10 @@ final class Store: ObservableObject {
     private func processNow(_ id: UUID) async {
         guard let i = index(of: id) else { return }
         meetings[i].status = .processing
+        if let tracks = meetings[i].assignedMicTracks {
+            await processAssignedInputs(id, tracks: tracks)
+            return
+        }
         progressText[id] = "Transcribing and finding speakers…"
         let url = audioURL(for: meetings[i])
         let setting = DiarizerSetting(speakers: meetings[i].speakerCount)
@@ -330,6 +344,66 @@ final class Store: ObservableObject {
             meetings[j].processingSeconds = Date().timeIntervalSince(started)
             meetings[j].status = .done
             applyLibrary(to: id)
+        } catch {
+            if let j = index(of: id) {
+                meetings[j].status = .failed
+                meetings[j].errorMessage = error.localizedDescription
+            }
+        }
+        progressText[id] = nil
+        save()
+    }
+
+    private func inputURL(_ path: String) -> URL? {
+        let folder = audioFolder.resolvingSymlinksInPath().standardizedFileURL
+        let url = folder.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
+        return url.path.hasPrefix(folder.path + "/") ? url : nil
+    }
+
+    private func processAssignedInputs(_ id: UUID, tracks: [SavedMeetingInput]) async {
+        let started = Date()
+        do {
+            // Speaker labels are fixed by input assignment, not guessed from the blended playback.
+            var words: [Word] = []
+            var lines: [Utterance] = []
+            var names: [String: String] = [:]
+            var clusters: [SpeakerCluster] = []
+            var speechTracks = tracks
+            if let j = index(of: id) {
+                let call = CallSplit.sidecarURL(for: audioURL(for: meetings[j]))
+                if FileManager.default.fileExists(atPath: call.path) {
+                    speechTracks.append(SavedMeetingInput(fileName: call.lastPathComponent, speakerName: "Mac sound"))
+                }
+            }
+            for (n, track) in speechTracks.enumerated() {
+                let name = track.speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue } // ambient room backup; don't double-transcribe the room
+                guard let url = inputURL(track.fileName) else { throw CocoaError(.fileReadInvalidFileName) }
+                progressText[id] = "Transcribing input \(n + 1) of \(speechTracks.count)…"
+                let samples = try await Self.loadSamplesInBackground(url)
+                guard samples.count >= 8_000, samples.contains(where: { abs($0) > 0.001 }) else { continue }
+                let result = try await SpeechEngine.shared.transcribe(samples: samples)
+                guard !result.words.isEmpty else { continue }
+                let key = "mic:\(n + 1)"
+                let utterances = SpeechEngine.utterances(words: result.words, segments: []).map {
+                    Utterance(start: $0.start, end: $0.end, speakerKey: key, text: $0.text)
+                }
+                names[key] = name
+                words += result.words
+                lines += utterances
+                clusters.append(SpeakerCluster(key: key, talkSeconds: utterances.reduce(0) {
+                    $0 + $1.end - $1.start
+                }, centroid: [], spanEmbeddings: []))
+            }
+            guard let j = index(of: id) else { return }
+            meetings[j].words = words.sorted { $0.start < $1.start }
+            meetings[j].utterances = lines.sorted {
+                $0.start == $1.start ? $0.speakerKey < $1.speakerKey : $0.start < $1.start
+            }
+            meetings[j].clusters = clusters
+            meetings[j].microphoneSpeakerNames = names
+            meetings[j].processingSeconds = Date().timeIntervalSince(started)
+            meetings[j].status = .done
         } catch {
             if let j = index(of: id) {
                 meetings[j].status = .failed
@@ -432,6 +506,7 @@ final class Store: ObservableObject {
 
     /// "There were really 5 people": re-group the voices without re-transcribing.
     func resplitSpeakers(_ id: UUID, count: Int?) async {
+        guard meetings.first(where: { $0.id == id })?.assignedMicTracks == nil else { return }
         guard engineReady, await prepareMeetingModels(), let i = index(of: id) else { return }
         meetings[i].speakerCount = count
         guard let words = meetings[i].words else { await process(id); return }
@@ -557,6 +632,9 @@ final class Store: ObservableObject {
     func deleteMeeting(_ id: UUID) {
         guard let i = index(of: id) else { return }
         // Voices learned from this meeting stay in the library on purpose.
+        for track in meetings[i].assignedMicTracks ?? [] {
+            if let url = inputURL(track.fileName) { try? FileManager.default.removeItem(at: url) }
+        }
         try? FileManager.default.removeItem(at: audioURL(for: meetings[i]))
         try? FileManager.default.removeItem(at: CallSplit.sidecarURL(for: audioURL(for: meetings[i])))
         meetings.remove(at: i)
@@ -598,7 +676,7 @@ final class Store: ObservableObject {
         if let c = meeting.clusters.first(where: { $0.key == key }), let p = person(c.personID) {
             return p.name
         }
-        return Store.fallbackName(key: key)
+        return meeting.microphoneSpeakerNames?[key] ?? Store.fallbackName(key: key)
     }
 
     /// 0.9: name for a speaker nobody named yet. "S2" → "Speaker 2"; a call voice ("call:S4") →
