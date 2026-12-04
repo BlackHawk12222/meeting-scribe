@@ -1,0 +1,52 @@
+# Keeps the free Supabase project (scribe-sync) from pausing for inactivity.
+# Every 3 days it runs one real Postgres query with the public anon key:
+# a pg_graphql `{ __typename }` request, which PostgREST executes inside the database
+# (graphql_public.graphql). The anon role can't read any table (RLS + revoked grants),
+# so this is the lightest query anon is allowed to run. Keys come from repo secrets only.
+name: supabase-keepalive
+
+on:
+  schedule:
+    - cron: "0 15 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Query the database
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -u
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
+            echo "::error::SUPABASE_URL or SUPABASE_ANON_KEY secret is missing"; exit 1
+          fi
+          URL="${SUPABASE_URL%/}/graphql/v1"
+          STATUS=$(curl -sS -m 60 --retry 2 --retry-delay 10 -o body.json -w '%{http_code}' \
+            -X POST "$URL" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            --data '{"query":"{ __typename }"}' || echo 000)
+          echo "HTTP ${STATUS}"
+          head -c 500 body.json; echo
+          case "$STATUS" in
+            2??) ;;
+            540|503) echo "::error::Supabase project looks PAUSED (HTTP ${STATUS}). Restore it from the dashboard."; exit 1 ;;
+            *) echo "::error::Keepalive query failed (HTTP ${STATUS})"; exit 1 ;;
+          esac
+          if grep -q '"errors"' body.json; then
+            echo "::error::Database answered with an error"; exit 1
+          fi
+          grep -q '"__typename"' body.json || { echo "::error::Unexpected response"; exit 1; }
+          echo "Database query OK"
