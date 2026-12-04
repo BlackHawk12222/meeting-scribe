@@ -130,6 +130,9 @@ struct ContentView: View {
                 .environmentObject(dictation)
                 .interactiveDismissDisabled()
         }
+        .sheet(isPresented: $model.showMeetingMicPreflight) {
+            MeetingMicPreflight(inputs: model.savedMeetingMics, start: model.startReviewedMeeting)
+        }
         .onChange(of: model.justRecordedMeeting) { _, id in
             if let id { selectedMeeting = id; section = .meetings }
         }

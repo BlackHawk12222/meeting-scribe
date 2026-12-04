@@ -140,7 +140,13 @@ struct MenuBarView: View {
     }
 
     private var meetingButton: some View {
-        Button { model.toggleMeetingRecording() } label: {
+        Button {
+            if !recorder.isRecording {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            model.toggleMeetingRecording()
+        } label: {
             Label {
                 Text(recorder.isRecording ? "Stop meeting · \(Exporter.clock(recorder.elapsed))" : "Record a meeting")
                     .monospacedDigit()

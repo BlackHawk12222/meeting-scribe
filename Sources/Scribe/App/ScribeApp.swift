@@ -57,6 +57,21 @@ final class AppModel: ObservableObject {
     private var bag: Set<AnyCancellable> = []
     @Published var alertText: String?
 
+    @Published var showMeetingMicPreflight = false
+    @Published var savedMeetingMics: [MeetingMicAssignment] = {
+        guard let data = UserDefaults.standard.data(forKey: "savedMeetingMicrophones") else { return [] }
+        return (try? JSONDecoder().decode([MeetingMicAssignment].self, from: data)) ?? []
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(savedMeetingMics) {
+                UserDefaults.standard.set(data, forKey: "savedMeetingMicrophones")
+            }
+        }
+    }
+
+    private var startingMeeting = false
+    private var finishingMeeting = false
+
     private var started = false
 
     func start() {
@@ -77,7 +92,7 @@ final class AppModel: ObservableObject {
         recorder.$isRecording.removeDuplicates().sink { [weak self] on in
             guard let self else { return }
             self.consent.recordingChanged(on)
-            if on { self.live.start() } else { self.live.cancel() }
+            if on && !self.recorder.usesAssignedInputs { self.live.start() } else { self.live.cancel() }
             if on && UserDefaults.standard.object(forKey: "showMeetingScroll") as? Bool ?? true {
                 self.meetingTape.reset()
                 self.meetingOverlay.show(MeetingOverlayView(recorder: self.recorder, tape: self.meetingTape))
@@ -90,7 +105,7 @@ final class AppModel: ObservableObject {
         // Updates never restart Scribe while a meeting records or you're dictating.
         updater.isBusy = { [weak self] in
             guard let self else { return false }
-            return self.recorder.isRecording || self.dictation.state.isBusy
+            return self.recorder.isRecording || self.dictation.state.isBusy || self.startingMeeting || self.finishingMeeting
         }
         updater.launchHousekeeping()     // "Updated to X" / failed-install note, stale staged update
         updater.startAutomatic()
@@ -119,36 +134,51 @@ final class AppModel: ObservableObject {
     /// Record / Stop a meeting (window button, ⌘R, or the menu bar).
     func toggleMeetingRecording() {
         if recorder.isRecording {
+            guard !finishingMeeting else { return }
+            finishingMeeting = true
             Task {
                 // 0.7.5: finish() mixes the Mac's sound (calls) into the meeting file off the main thread.
                 let finished = await recorder.finish()
+                let tracks = recorder.finishedAssignedTracks
+                let issues = recorder.finishedAssignedIssues
                 // 0.9.0.1: a live chunk still on the meeting model ends before the final pass starts;
                 // the final notes then replace the live text (the final pipeline itself is unchanged).
                 await live.finish()
                 live.clear()
+                finishingMeeting = false
+                if !issues.isEmpty { alertText = issues.joined(separator: "\n") }
                 if let (url, duration) = finished {
-                    let m = store.addMeeting(audioURL: url, duration: duration)
+                    let m = store.addMeeting(audioURL: url, duration: duration, assignedMicTracks: tracks)
                     justRecordedMeeting = m.id
                     await store.process(m.id)
                 }
             }
-        } else {
-            Task {
-                guard await Recorder.requestPermission() else {
-                    AppLog.log("meeting not started: microphone \(Permissions.micName(AVCaptureDevice.authorizationStatus(for: .audio)))")
-                    alertText = "Scribe needs the microphone. Turn it on in System Settings → Privacy & Security → Microphone."
-                    Permissions.open(.microphone)
-                    return
-                }
-                do {
-                    let cleanup = UserDefaults.standard.object(forKey: "noiseCleanup") as? Bool ?? false   // 0.7.5: off by default
-                    try recorder.start(to: store.newRecordingURL(), noiseCleanup: cleanup)
-                } catch {
-                    alertText = "Couldn't start recording: \(error.localizedDescription)"
-                }
+        } else if !startingMeeting && !finishingMeeting {
+            showMeetingMicPreflight = true
+        }
+    }
+
+    func startReviewedMeeting(_ assignments: [MeetingMicAssignment]) {
+        guard !startingMeeting, !finishingMeeting, !recorder.isRecording else { return }
+        guard !dictation.state.isBusy else { alertText = "Finish dictating before you start the meeting."; return }
+        startingMeeting = true
+        Task {
+            defer { startingMeeting = false }
+            guard await Recorder.requestPermission() else {
+                alertText = "Scribe needs the microphone. Turn it on in System Settings → Privacy & Security → Microphone."
+                Permissions.open(.microphone)
+                return
+            }
+            guard !dictation.state.isBusy else { alertText = "Finish dictating before you start the meeting."; return }
+            do {
+                let cleanup = UserDefaults.standard.object(forKey: "noiseCleanup") as? Bool ?? false
+                try recorder.start(to: store.newRecordingURL(), noiseCleanup: cleanup, assignments: assignments)
+            } catch {
+                alertText = "Couldn't start recording: \(error.localizedDescription)"
             }
         }
     }
+
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

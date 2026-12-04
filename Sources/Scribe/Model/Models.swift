@@ -76,6 +76,12 @@ enum MeetingStatus: String, Codable {
     case recorded, processing, done, failed
 }
 
+/// A recorded input retained next to the meeting for replay and reprocessing.
+struct SavedMeetingInput: Codable, Hashable {
+    var fileName: String
+    var speakerName: String
+}
+
 struct Meeting: Codable, Identifiable, Hashable {
     var id = UUID()
     var title: String
@@ -95,6 +101,9 @@ struct Meeting: Codable, Identifiable, Hashable {
     var processingSeconds: Double?
     /// Summary, key points and action items (made after processing; optional so older files still load).
     var notes: MeetingNotes?
+    /// nil keeps the legacy speaker-detection pipeline. Blank names are playback-only inputs.
+    var assignedMicTracks: [SavedMeetingInput]? = nil
+    var microphoneSpeakerNames: [String: String]? = nil
 }
 
 /// One thing someone has to do after a meeting.
