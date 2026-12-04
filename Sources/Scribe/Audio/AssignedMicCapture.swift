@@ -21,12 +21,15 @@ struct AssignedMicTrack: Sendable {
 }
 
 enum AssignedMicError: LocalizedError {
-    case invalidSelection, disconnected, wrongFormat(String), voiceIsolationUnsupported, permission, alreadyRunning
+    case invalidSelection, disconnected, wrongFormat(String), channelsMissing(String, Int, Int), voiceIsolationUnsupported, permission, alreadyRunning
     var errorDescription: String? {
         switch self {
         case .invalidSelection: return "Select each microphone channel only once."
         case .disconnected: return "An assigned microphone is disconnected. Check your meeting microphone assignments."
         case .wrongFormat(let name): return "\(name) isn't delivering the selected input channel."
+        // 0.9.1.0: say how many channels the device really sends and how to fix it.
+        case .channelsMissing(let name, let have, let want):
+            return "\(name) is sending \(have) channel\(have == 1 ? "" : "s"), so Channel \(want) isn't there. For a LARK A1, set the receiver to Stereo in LarkSound, then tap Refresh inputs. Or pick Channel 1 only."
         case .voiceIsolationUnsupported: return "Apple Voice Isolation can't be selected per input in an assigned-mic meeting. Use the raw input."
         case .permission: return "Allow Scribe under Privacy & Security › Microphone before listening."
         case .alreadyRunning: return "Wait until the current recording has stopped and been saved."
@@ -54,8 +57,10 @@ final class AssignedMicCapture {
         var devices: [(MicDevice, [MeetingMicAssignment])] = []
         for assignment in assignments {
             guard let device = deviceByUID[assignment.deviceUID] else { throw AssignedMicError.disconnected }
-            guard assignment.channel < MicDevices.inputChannels(device.id) else {
-                throw AssignedMicError.wrongFormat(MicDevices.safeName(device.name))
+            let streamChannels = MicDevices.inputChannels(device.id)
+            guard assignment.channel < streamChannels else {
+                AppLog.log("assigned mic: \(MicDevices.safeName(device.name)) has \(streamChannels) input channel(s); channel \(assignment.channel + 1) was selected")
+                throw AssignedMicError.channelsMissing(MicDevices.safeName(device.name), streamChannels, assignment.channel + 1)
             }
             if let i = devices.firstIndex(where: { $0.0.uid == assignment.deviceUID }) {
                 devices[i].1.append(assignment)
@@ -86,10 +91,24 @@ final class AssignedMicCapture {
         // stereo input. Audio modes that replace the input graph could remap or collapse it.
         if input.auAudioUnit.deviceID != device.id { try input.auAudioUnit.setDeviceID(device.id) }
         guard input.auAudioUnit.deviceID == device.id else { throw AssignedMicError.disconnected }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.commonFormat == .pcmFormatFloat32,
-              assignments.allSatisfy({ $0.channel < Int(format.channelCount) }) else {
-            throw AssignedMicError.wrongFormat(MicDevices.safeName(device.name))
+        // 0.9.1.0: after a device switch the node's output format can still be the old default
+        // mic's (often 1 channel). Read the hardware side too and tap with whichever has more channels.
+        let name = MicDevices.safeName(device.name)
+        let hw = input.inputFormat(forBus: 0)
+        let out = input.outputFormat(forBus: 0)
+        let streams = MicDevices.inputChannels(device.id)
+        AppLog.log("assigned mic: \(name) streams \(streams) ch, hw \(hw.channelCount) ch \(Int(hw.sampleRate)) Hz, out \(out.channelCount) ch \(Int(out.sampleRate)) Hz, wants \(assignments.map { $0.channel + 1 })")
+        var tapFormat: AVAudioFormat? = nil
+        var have = Int(out.channelCount)
+        if hw.sampleRate > 0, hw.channelCount > out.channelCount || hw.sampleRate != out.sampleRate,
+           let f = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: hw.channelCount) {
+            tapFormat = f
+            have = Int(hw.channelCount)
+        }
+        let rate = tapFormat?.sampleRate ?? out.sampleRate
+        guard rate > 0 else { throw AssignedMicError.wrongFormat(name) }
+        if let missing = assignments.first(where: { $0.channel >= have }) {
+            throw AssignedMicError.channelsMissing(name, have, missing.channel + 1)
         }
 
         var routes: [AssignedMicWriter] = []
@@ -104,7 +123,7 @@ final class AssignedMicCapture {
         let enabledRoutes = routes
         let channelCheck = AssignedChannelCheck(assignments)
         channelChecks.append(channelCheck)
-        input.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, when in
+        input.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { buffer, when in
             channelCheck.feed(buffer)
             for writer in enabledRoutes { writer.feed(buffer, at: when) }
         }
