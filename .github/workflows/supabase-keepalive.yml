@@ -1,8 +1,9 @@
 # Keeps the free Supabase project (scribe-sync) from pausing for inactivity.
-# Every 3 days it runs one real Postgres query with the public anon key:
-# a pg_graphql `{ __typename }` request, which PostgREST executes inside the database
-# (graphql_public.graphql). The anon role can't read any table (RLS + revoked grants),
-# so this is the lightest query anon is allowed to run. Keys come from repo secrets only.
+# Every 3 days it runs one real Postgres query with the public anon key: the Storage API's
+# bucket list, which selects from storage.buckets as the anon role (RLS returns [] or the
+# public buckets). The anon role can't read the app's own tables (RLS + revoked grants), and
+# pg_graphql is not enabled, so this is the lightest real query anon may run.
+# Keys come from repo secrets only and are never printed.
 name: supabase-keepalive
 
 on:
@@ -31,13 +32,11 @@ jobs:
           if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
             echo "::error::SUPABASE_URL or SUPABASE_ANON_KEY secret is missing"; exit 1
           fi
-          URL="${SUPABASE_URL%/}/graphql/v1"
+          URL="${SUPABASE_URL%/}/storage/v1/bucket"
           STATUS=$(curl -sS -m 60 --retry 2 --retry-delay 10 -o body.json -w '%{http_code}' \
-            -X POST "$URL" \
+            "$URL" \
             -H "apikey: ${SUPABASE_ANON_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
-            -H "Content-Type: application/json" \
-            --data '{"query":"{ __typename }"}' || echo 000)
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" || echo 000)
           echo "HTTP ${STATUS}"
           head -c 500 body.json; echo
           case "$STATUS" in
@@ -45,8 +44,6 @@ jobs:
             540|503) echo "::error::Supabase project looks PAUSED (HTTP ${STATUS}). Restore it from the dashboard."; exit 1 ;;
             *) echo "::error::Keepalive query failed (HTTP ${STATUS})"; exit 1 ;;
           esac
-          if grep -q '"errors"' body.json; then
-            echo "::error::Database answered with an error"; exit 1
-          fi
-          grep -q '"__typename"' body.json || { echo "::error::Unexpected response"; exit 1; }
+          # A successful bucket list is a JSON array.
+          head -c 1 body.json | grep -q '\[' || { echo "::error::Unexpected response"; exit 1; }
           echo "Database query OK"
