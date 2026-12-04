@@ -1,6 +1,7 @@
 // Named meeting routes: one device tap, one isolated track per selected hardware channel.
 // Unlike the dictation engine, this never falls back to a different device.
 import AVFoundation
+import AudioToolbox
 import CoreAudio
 import Darwin
 import Foundation
@@ -40,6 +41,7 @@ enum AssignedMicError: LocalizedError {
 @MainActor
 final class AssignedMicCapture {
     private var engines: [AVAudioEngine] = []
+    private var hardwareInputs: [AssignedHALInput] = []
     private var writers: [AssignedMicWriter] = []
     private var observers: [NSObjectProtocol] = []
     private var channelChecks: [AssignedChannelCheck] = []
@@ -48,7 +50,7 @@ final class AssignedMicCapture {
     private var startedHostTime: UInt64 = 0
 
     func start(_ assignments: [MeetingMicAssignment], directory: URL) throws {
-        guard engines.isEmpty else { throw AssignedMicError.alreadyRunning }
+        guard engines.isEmpty, hardwareInputs.isEmpty else { throw AssignedMicError.alreadyRunning }
         guard !assignments.isEmpty, Set(assignments.map(\.id)).count == assignments.count,
               assignments.allSatisfy({ $0.channel >= 0 }) else { throw AssignedMicError.invalidSelection }
         guard !assignments.contains(where: \.voiceIsolation) else { throw AssignedMicError.voiceIsolationUnsupported }
@@ -91,24 +93,36 @@ final class AssignedMicCapture {
         // stereo input. Audio modes that replace the input graph could remap or collapse it.
         if input.auAudioUnit.deviceID != device.id { try input.auAudioUnit.setDeviceID(device.id) }
         guard input.auAudioUnit.deviceID == device.id else { throw AssignedMicError.disconnected }
-        // 0.9.1.0: after a device switch the node's output format can still be the old default
-        // mic's (often 1 channel). Read the hardware side too and tap with whichever has more channels.
         let name = MicDevices.safeName(device.name)
-        let hw = input.inputFormat(forBus: 0)
-        let out = input.outputFormat(forBus: 0)
         let streams = MicDevices.inputChannels(device.id)
-        AppLog.log("assigned mic: \(name) streams \(streams) ch, hw \(hw.channelCount) ch \(Int(hw.sampleRate)) Hz, out \(out.channelCount) ch \(Int(out.sampleRate)) Hz, wants \(assignments.map { $0.channel + 1 })")
-        var tapFormat: AVAudioFormat? = nil
-        var have = Int(out.channelCount)
-        if hw.sampleRate > 0, hw.channelCount > out.channelCount || hw.sampleRate != out.sampleRate,
-           let f = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: hw.channelCount) {
-            tapFormat = f
-            have = Int(hw.channelCount)
+        let wanted = assignments.map { $0.channel + 1 }
+        let required = wanted.max() ?? 1
+        guard streams >= required else { throw AssignedMicError.channelsMissing(name, streams, required) }
+
+        var hw = input.inputFormat(forBus: 0)
+        var out = input.outputFormat(forBus: 0)
+        // Reset once before installing a tap. Never trust a reset that changed the device.
+        if Int(out.channelCount) != streams || hw.channelCount != out.channelCount || out.sampleRate <= 0 {
+            engine.reset()
+            guard input.auAudioUnit.deviceID == device.id else { throw AssignedMicError.disconnected }
+            hw = input.inputFormat(forBus: 0)
+            out = input.outputFormat(forBus: 0)
         }
-        let rate = tapFormat?.sampleRate ?? out.sampleRate
-        guard rate > 0 else { throw AssignedMicError.wrongFormat(name) }
-        if let missing = assignments.first(where: { $0.channel >= have }) {
-            throw AssignedMicError.channelsMissing(name, have, missing.channel + 1)
+        let nativeUSB = device.transport == kAudioDeviceTransportTypeUSB &&
+            (Int(out.channelCount) != streams || Int(hw.channelCount) != streams || out.sampleRate <= 0 ||
+             out.commonFormat != .pcmFormatFloat32 || (hw.sampleRate > 0 && hw.sampleRate != out.sampleRate))
+        AppLog.log("assigned mic: \(name) streams \(streams) ch, hw \(hw.channelCount) ch \(Int(hw.sampleRate)) Hz, out \(out.channelCount) ch \(Int(out.sampleRate)) Hz, wants \(wanted), path=\(nativeUSB ? "HAL" : "engine")")
+
+        var tapFormat: AVAudioFormat? = nil
+        if !nativeUSB {
+            if Int(out.channelCount) != streams || out.sampleRate <= 0 || out.commonFormat != .pcmFormatFloat32 {
+                // Only apply an explicit format if the selected hardware corroborates it.
+                // A rate difference alone can be a valid conversion; the writer resamples.
+                if Int(hw.channelCount) == streams, hw.sampleRate > 0 {
+                    tapFormat = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: hw.channelCount)
+                }
+                guard tapFormat != nil else { throw AssignedMicError.wrongFormat(name) }
+            }
         }
 
         var routes: [AssignedMicWriter] = []
@@ -123,6 +137,17 @@ final class AssignedMicCapture {
         let enabledRoutes = routes
         let channelCheck = AssignedChannelCheck(assignments)
         channelChecks.append(channelCheck)
+        if nativeUSB {
+            // The graph has stale or converted formats: open the same USB receiver directly,
+            // without changing the system default or padding missing channels.
+            let hal = try AssignedHALInput(device: device, maxChannel: required - 1) { buffer, when in
+                channelCheck.feed(buffer)
+                for writer in enabledRoutes { writer.feed(buffer, at: when) }
+            }
+            try hal.start()
+            hardwareInputs.append(hal)
+            return
+        }
         input.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { buffer, when in
             channelCheck.feed(buffer)
             for writer in enabledRoutes { writer.feed(buffer, at: when) }
@@ -165,6 +190,8 @@ final class AssignedMicCapture {
             engine.inputNode.removeTap(onBus: 0)
         }
         engines.removeAll()
+        for input in hardwareInputs { input.stop() }
+        hardwareInputs.removeAll()
         for writer in writers { writer.close() }
         lastIssues = writers.compactMap { writer in
             let state = writer.monitor.snapshot()
@@ -209,9 +236,111 @@ final class AssignedMicCapture {
         try recorder.start([raw], directory: folder)
         try await Task.sleep(nanoseconds: UInt64(min(3, max(1, seconds)) * 1_000_000_000))
         guard let first = recorder.stop().first else {
+            if let issue = recorder.lastIssues.first {
+                throw NSError(domain: "Scribe.AssignedMic", code: 1, userInfo: [NSLocalizedDescriptionKey: issue])
+            }
             throw AssignedMicError.wrongFormat(assignment.device.map { MicDevices.safeName($0.name) } ?? "The microphone")
         }
         return try Data(contentsOf: first.url)
+    }
+}
+
+/// Core Audio HAL input with no output or shared voice-processing graph. The supplied format
+/// uses the receiver's physical channel count and native rate; AUHAL converts only sample type.
+private final class AssignedHALInput {
+    private var unit: AudioUnit?
+    private var pcm: AVAudioPCMBuffer?
+    private var running = false
+    private let consume: (AVAudioPCMBuffer, AVAudioTime) -> Void
+    private let name: String
+
+    init(device: MicDevice, maxChannel: Int, consume: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void) throws {
+        self.consume = consume
+        self.name = MicDevices.safeName(device.name)
+        var desc = AudioComponentDescription(componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_HALOutput, componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0, componentFlagsMask: 0)
+        guard let component = AudioComponentFindNext(nil, &desc) else { throw AssignedMicError.disconnected }
+        var instance: AudioUnit?
+        try verify(AudioComponentInstanceNew(component, &instance), "create input")
+        guard let instance else { throw AssignedMicError.disconnected }
+        unit = instance
+        do {
+            var enable: UInt32 = 1
+            var disable: UInt32 = 0
+            var selected = device.id
+            try verify(AudioUnitSetProperty(instance, kAudioOutputUnitProperty_EnableIO,
+                kAudioUnitScope_Input, 1, &enable, UInt32(MemoryLayout<UInt32>.size)), "enable input")
+            try verify(AudioUnitSetProperty(instance, kAudioOutputUnitProperty_EnableIO,
+                kAudioUnitScope_Output, 0, &disable, UInt32(MemoryLayout<UInt32>.size)), "disable output")
+            try verify(AudioUnitSetProperty(instance, kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global, 0, &selected, UInt32(MemoryLayout<AudioDeviceID>.size)), "select receiver")
+            var hardware = AudioStreamBasicDescription()
+            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+            try verify(AudioUnitGetProperty(instance, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input,
+                1, &hardware, &size), "read channel layout")
+            guard hardware.mSampleRate > 0, Int(hardware.mChannelsPerFrame) > maxChannel,
+                  let client = AVAudioFormat(standardFormatWithSampleRate: hardware.mSampleRate,
+                                             channels: hardware.mChannelsPerFrame),
+                  let pcm = AVAudioPCMBuffer(pcmFormat: client, frameCapacity: 16_384) else {
+                throw AssignedMicError.channelsMissing(name, Int(hardware.mChannelsPerFrame), maxChannel + 1)
+            }
+            self.pcm = pcm
+            var stream = client.streamDescription.pointee
+            try verify(AudioUnitSetProperty(instance, kAudioUnitProperty_StreamFormat,
+                kAudioUnitScope_Output, 1, &stream, size), "configure native-rate recording")
+            var callback = AURenderCallbackStruct(inputProc: { context, flags, stamp, _, frames, _ in
+                let pointer: UnsafeMutableRawPointer? = context
+                guard let pointer else { return kAudio_ParamError }
+                return Unmanaged<AssignedHALInput>.fromOpaque(pointer).takeUnretainedValue().render(flags, stamp, frames)
+            }, inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
+            try verify(AudioUnitSetProperty(instance, kAudioOutputUnitProperty_SetInputCallback,
+                kAudioUnitScope_Global, 0, &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)), "install input callback")
+            try verify(AudioUnitInitialize(instance), "initialize")
+            AppLog.log("assigned mic HAL: \(name), \(hardware.mChannelsPerFrame) channels at \(Int(hardware.mSampleRate)) Hz")
+        } catch {
+            AudioComponentInstanceDispose(instance)
+            unit = nil
+            throw error
+        }
+    }
+
+    func start() throws {
+        guard let unit else { throw AssignedMicError.disconnected }
+        try verify(AudioOutputUnitStart(unit), "start receiver")
+        running = true
+    }
+
+    func stop() {
+        guard let unit else { return }
+        if running { AudioOutputUnitStop(unit) }
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
+        self.unit = nil
+        running = false
+    }
+
+    deinit { stop() }
+
+    private func render(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+                        _ timestamp: UnsafePointer<AudioTimeStamp>, _ frames: UInt32) -> OSStatus {
+        guard let unit, let pcm, frames <= pcm.frameCapacity else { return kAudioUnitErr_TooManyFramesToProcess }
+        pcm.frameLength = frames
+        let status = AudioUnitRender(unit, flags, timestamp, 1, frames, pcm.mutableAudioBufferList)
+        guard status == noErr else { return status }
+        let stamp = timestamp.pointee
+        let time = stamp.mFlags.rawValue & 2 != 0
+            ? AVAudioTime(hostTime: stamp.mHostTime) : AVAudioTime(sampleTime: 0, atRate: pcm.format.sampleRate)
+        consume(pcm, time)
+        return noErr
+    }
+
+    private func verify(_ result: OSStatus, _ operation: String) throws {
+        guard result == noErr else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(result), userInfo: [
+                NSLocalizedDescriptionKey: "Couldn't \(operation) on \(name) (\(result))."
+            ])
+        }
     }
 }
 
@@ -305,8 +434,11 @@ private final class AssignedMicWriter: @unchecked Sendable {
         let n = Int(buffer.frameLength)
         let k = track.assignment.channel
         guard n > 0 else { return }
-        guard k >= 0, k < ch, f.sampleRate > 0,
-              let samples = buffer.floatChannelData,
+        if k < 0 || k >= ch {
+            failure = AssignedMicError.channelsMissing(routeName, ch, k + 1).localizedDescription
+            return
+        }
+        guard f.sampleRate > 0, let samples = buffer.floatChannelData,
               let monoFormat = AVAudioFormat(standardFormatWithSampleRate: f.sampleRate, channels: 1),
               let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength),
               let dst = mono.floatChannelData?[0] else {

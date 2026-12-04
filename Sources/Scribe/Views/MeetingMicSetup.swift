@@ -8,7 +8,9 @@ struct MeetingMicSetup: View {
     var unavailable = false
     var stopRequested = false
     var onPreviewActivity: (Bool) -> Void = { _ in }
+    var onInputCounts: ([String: Int]) -> Void = { _ in }
     @State private var devices: [MicDevice] = []
+    @State private var counts: [String: Int] = [:]
     @State private var unwatch: (() -> Void)?
     @State private var previewTask: Task<Void, Never>?
     @State private var player: AVAudioPlayer?
@@ -25,15 +27,18 @@ struct MeetingMicSetup: View {
             }
             ForEach($assignments) { $assignment in
                 let device = devices.first { $0.uid == assignment.deviceUID }
+                let channels = counts[assignment.deviceUID, default: 0]
+                let canListen = device != nil && assignment.channel >= 0 && assignment.channel < channels
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
                         Text(device?.name ?? "Disconnected microphone").font(.nightBody)
-                        if let device, MicDevices.inputChannels(device.id) > 1 {
-                            Text("Channel \(assignment.channel + 1)").font(.nightMeta).foregroundStyle(Night.text2)
+                        if device != nil {
+                            Text("Channel \(assignment.channel + 1) · \(channelCount(channels))")
+                                .font(.nightMeta).foregroundStyle(Night.text2)
                         }
                         Spacer()
                         Button("Listen") { listen(assignment) }
-                            .disabled(unavailable || previewing || device == nil)
+                            .disabled(unavailable || previewing || !canListen)
                         Button(role: .destructive) {
                             let id = assignment.id
                             assignments.removeAll { $0.id == id }
@@ -44,6 +49,9 @@ struct MeetingMicSetup: View {
                     }
                     if device == nil {
                         Text("Reconnect this input or remove it before recording.")
+                            .foregroundStyle(Night.warn).font(.nightMeta)
+                    } else if !canListen {
+                        Text("This channel is no longer available. For LARK A1, select Stereo in LarkSound and refresh, or remove this assignment.")
                             .foregroundStyle(Night.warn).font(.nightMeta)
                     }
                     TextField("Speaker name (blank = room backup)", text: $assignment.speakerName)
@@ -57,10 +65,10 @@ struct MeetingMicSetup: View {
             HStack {
                 Menu("Add microphone") {
                     ForEach(devices) { device in
-                        let channels = max(0, MicDevices.inputChannels(device.id))
+                        let channels = counts[device.uid, default: 0]
                         ForEach(0..<channels, id: \.self) { channel in
                             let input = MeetingMicAssignment(deviceUID: device.uid, channel: channel, speakerName: "")
-                            let title = channels > 1 ? "\(device.name) · Channel \(channel + 1)" : device.name
+                            let title = "\(device.name) · Channel \(channel + 1) of \(channels)"
                             Button(title) { assignments.append(input) }
                                 .disabled(assignments.contains { $0.id == input.id })
                         }
@@ -68,8 +76,17 @@ struct MeetingMicSetup: View {
                     if devices.isEmpty { Text("No connected microphones") }
                 }
                 .disabled(unavailable || previewing || assignments.count >= 8)
-                Button("Refresh inputs") { devices = MicDevices.inputs() }.disabled(previewing)
+                Button("Refresh inputs") { refreshInputs() }.disabled(previewing)
                 Spacer()
+            }
+            if !devices.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(devices) { device in
+                        Text("\(device.name): \(channelCount(counts[device.uid, default: 0]))")
+                            .font(.nightMeta).foregroundStyle(Night.text2)
+                    }
+                }
+                .accessibilityLabel("Connected microphone channel counts")
             }
             if !previewStatus.isEmpty {
                 HStack {
@@ -92,9 +109,9 @@ struct MeetingMicSetup: View {
                 .font(.nightMeta).foregroundStyle(Night.text2)
         }
         .onAppear {
-            devices = MicDevices.inputs()
+            refreshInputs()
             unwatch = MicDevices.watchRoutes(.main) {
-                MainActor.assumeIsolated { devices = MicDevices.inputs() }
+                MainActor.assumeIsolated { refreshInputs() }
             }
         }
         .onDisappear {
@@ -103,6 +120,19 @@ struct MeetingMicSetup: View {
             stopPreview()
         }
         .onChange(of: unavailable || stopRequested) { _, on in if on { stopPreview() } }
+    }
+
+    private func refreshInputs() {
+        let connected = MicDevices.inputs()
+        let layout = Dictionary(connected.map { ($0.uid, MicDevices.inputChannels($0.id)) },
+                                uniquingKeysWith: { first, _ in first })
+        devices = connected
+        counts = layout
+        onInputCounts(layout)
+    }
+
+    private func channelCount(_ count: Int) -> String {
+        "\(count) input channel\(count == 1 ? "" : "s")"
     }
 
     private func listen(_ input: MeetingMicAssignment) {
@@ -155,10 +185,14 @@ struct MeetingMicPreflight: View {
     let start: ([MeetingMicAssignment]) -> Void
     @State private var starting = false
     @State private var previewCapturing = false
+    @State private var inputCounts: [String: Int] = [:]
     @State private var includeSystem = UserDefaults.standard.object(forKey: "meetingSystemAudio") as? Bool ?? true
 
     private var canStart: Bool {
-        inputs.isEmpty || inputs.contains { !$0.speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        inputs.isEmpty || (
+            inputs.contains { !$0.speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && inputs.allSatisfy { $0.channel >= 0 && $0.channel < inputCounts[$0.deviceUID, default: 0] }
+        )
     }
 
     var body: some View {
@@ -168,7 +202,8 @@ struct MeetingMicPreflight: View {
                 .font(.nightBody).foregroundStyle(Night.text2)
             ScrollView {
                 MeetingMicSetup(assignments: $inputs, stopRequested: starting,
-                                onPreviewActivity: { previewCapturing = $0 })
+                                onPreviewActivity: { previewCapturing = $0 },
+                                onInputCounts: { inputCounts = $0 })
                     .padding(.trailing, 12)
             }
             Toggle("Also record the Mac’s sound", isOn: $includeSystem)
