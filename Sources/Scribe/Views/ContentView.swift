@@ -63,6 +63,8 @@ struct ContentView: View {
     @EnvironmentObject var dictation: DictationController
     @EnvironmentObject var models: ModelStore
     @AppStorage("onboarded") private var onboarded = false
+    /// 0.9.1.0 Scribe Pro: the upgrade sheet + "show Settings › Plan" after a checkout.
+    @ObservedObject private var pro = ProModel.shared
     @State private var section: NavSection
     @State private var selectedMeeting: UUID?
     @State private var query = ""
@@ -99,6 +101,8 @@ struct ContentView: View {
         })
     }
 
+    @Namespace private var recordNS
+
     var body: some View {
         HStack(spacing: 0) {
             NavRail(section: railSection, live: isLive)
@@ -107,7 +111,11 @@ struct ContentView: View {
                        query: section.hasSearch ? $query : nil,
                        searchFocus: searchFocus,
                        recording: isLive,
-                       elapsed: livePreview?.elapsed ?? recorder.elapsed) { model.toggleMeetingRecording() }
+                       elapsed: livePreview?.elapsed ?? recorder.elapsed,
+                       // 0.9.0.2: on the live meeting page the pill "flows" down into the page's
+                       // one Stop & write notes button instead of showing two Stop buttons.
+                       hidePill: isLive && section == .meetings,
+                       recordNS: recordNS) { model.toggleMeetingRecording() }
                 NightDivider()
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -132,6 +140,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showMeetingMicPreflight) {
             MeetingMicPreflight(inputs: model.savedMeetingMics, start: model.startReviewedMeeting)
+        }
+        .sheet(item: $pro.prompt) { f in
+            UpgradeSheet(feature: f) { pro.prompt = nil }
+        }
+        .onChange(of: pro.openPlanRequest) { _, on in
+            if on { settingsTarget = .plan; section = .settings; pro.openPlanRequest = false }
         }
         .onChange(of: model.justRecordedMeeting) { _, id in
             if let id { selectedMeeting = id; section = .meetings }
@@ -175,7 +189,7 @@ struct ContentView: View {
                      seeAllDictations: { section = .dictations })
         case .meetings:
             if isLive {
-                LiveMeetingView(preview: livePreview)
+                LiveMeetingView(preview: livePreview, recordNS: recordNS)
             } else {
                 MeetingsPage(selected: $selectedMeeting, query: $query)
             }
@@ -201,6 +215,8 @@ struct TopBar: View {
     var searchFocus: Int
     var recording: Bool
     var elapsed: TimeInterval
+    var hidePill = false
+    var recordNS: Namespace.ID? = nil
     var record: () -> Void
 
     var body: some View {
@@ -210,7 +226,10 @@ struct TopBar: View {
             if let query {
                 NightSearchField(text: query, prompt: "Search", width: 210, focusRequest: searchFocus)
             }
-            RecordPill(recording: recording, elapsed: elapsed, action: record)
+            if !hidePill {
+                RecordPill(recording: recording, elapsed: elapsed, action: record)
+                    .recordMatch(recordNS)
+            }
         }
         .padding(.leading, 20)
         .padding(.trailing, 16)
@@ -223,6 +242,8 @@ struct TopBar: View {
 struct RecordPill: View {
     var recording: Bool
     var elapsed: TimeInterval
+    /// 0.9.0.2: the live meeting page's version reads "Stop & write notes · 12:34".
+    var writeNotes = false
     var action: () -> Void
     @State private var hover = false
 
@@ -230,7 +251,7 @@ struct RecordPill: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Circle().fill(Night.live).frame(width: 7, height: 7)
-                Text(recording ? "Stop · \(Night.clock(elapsed))" : "Record")
+                Text(recording ? (writeNotes ? "Stop & write notes · " : "Stop · ") + Night.clock(elapsed) : "Record")
                     .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(Night.onPrimary)
@@ -483,5 +504,14 @@ struct ModelBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(NightCardBackground(radius: Night.rCard))
+    }
+}
+
+
+extension View {
+    /// 0.9.0.2: ties the top-bar Record pill and the live page's Stop button together, so the pill
+    /// slides down into the page when a meeting starts (and back up when you leave the page).
+    @ViewBuilder func recordMatch(_ ns: Namespace.ID?) -> some View {
+        if let ns { self.matchedGeometryEffect(id: "recordPill", in: ns) } else { self }
     }
 }

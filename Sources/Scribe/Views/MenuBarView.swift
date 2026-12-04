@@ -186,7 +186,7 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(title: "Recent meetings")
                 .padding(.horizontal, 8).padding(.bottom, 6)
-            ForEach(store.meetings.prefix(3)) { m in
+            ForEach(ProModel.shared.visibleMeetings(store.meetings).prefix(3)) { m in
                 Button {
                     model.openMeeting(m.id)
                     openWindow(id: "main")

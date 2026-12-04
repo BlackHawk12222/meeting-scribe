@@ -371,6 +371,17 @@ enum SelfTest {
             report["models_states"] = await MainActor.run {
                 Dictionary(uniqueKeysWithValues: ms.components.map { ($0.id, ms.states[$0.id]?.label ?? "?") })
             }
+            // 0.9.1.0: only the Scribe Pro gating checks (SelfTest0910.swift). Runs alone.
+            if suite == "pro" {
+                log("pro suite (0.9.1.0)")
+                let p = await SelfTest0910.run()
+                var t: [String: Any] = ["v0910_pro": p.0, "failures": p.1, "pass": p.1.isEmpty]
+                t["suite_note"] = "Pro gating checks only (no dictation / meeting benchmarks)"
+                report["targeted"] = t
+                let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+                print("SELFTEST_JSON:" + String(data: data, encoding: .utf8)!)
+                return p.1.isEmpty ? 0 : 1
+            }
             // 0.7.2: only the checks for what this release changed (SelfTest072.swift). Runs alone.
             if suite == "targeted" {
                 log("targeted suite (0.7.2)")

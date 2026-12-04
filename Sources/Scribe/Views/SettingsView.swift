@@ -11,16 +11,21 @@ import ServiceManagement
 import AVFoundation
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, dictation, meetings, micSetup, vocabulary, learning, models, updates
+    case general, plan, dictation, meetings, micSetup, vocabulary, learning, models, updates
     /// 0.7.3.1: Settings › General › Credits & licenses (a sub-page; not in the section list).
     case credits
 
     /// The section list (Credits & licenses opens from General).
-    static let sidebar: [SettingsPane] = [.general, .dictation, .meetings, .micSetup, .vocabulary, .learning, .models, .updates]
+    static var sidebar: [SettingsPane] {
+        // 0.9.1.0: the Plan page shows only while Pro limits are on (off until real payments).
+        let all: [SettingsPane] = [.general, .plan, .dictation, .meetings, .micSetup, .vocabulary, .learning, .models, .updates]
+        return PlanGate.limitsOn ? all : all.filter { $0 != .plan }
+    }
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return "General"
+        case .plan: return "Plan"
         case .dictation: return "Dictation"
         case .meetings: return "Meetings"
         case .micSetup: return "Mic Setup"
@@ -34,6 +39,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: return "gearshape"
+        case .plan: return "checkmark.seal"
         case .dictation: return "mic"
         case .meetings: return "waveform"
         case .micSetup: return "mic.and.signal.meter"
@@ -47,6 +53,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .general: return "How Scribe looks and starts."
+        case .plan: return "Free or Pro, and what you've used this week."
         case .dictation: return "How you talk to type, and where the capsule sits."
         case .meetings: return "Recording, notes, and where they're saved."
         case .micSetup: return "Add microphones and test what each one hears."
@@ -138,6 +145,7 @@ struct SettingsPage: View {
         case .micSetup:
             MeetingMicSetup(assignments: $app.savedMeetingMics,
                             unavailable: app.recorder.isRecording || app.dictation.state.isBusy)
+        case .plan: PlanSettingsTab()
         case .vocabulary: VocabularySettingsTab()
         case .learning: LearningSettingsTab()
         case .models: ModelSettingsTab()
@@ -234,6 +242,7 @@ struct CardNote: View {
 
 struct DictationSettingsTab: View {
     @EnvironmentObject var store: Store
+    @ObservedObject private var pro = ProModel.shared
     @AppStorage(DictationSettings.onlyMyVoiceKey) private var onlyMyVoice = false
     @EnvironmentObject var dictation: DictationController
     @AppStorage("holdKey") private var holdKey = HoldKey.rightOption.rawValue
@@ -284,11 +293,18 @@ struct DictationSettingsTab: View {
                 }
                 .onAppear { mics = MicDevices.inputs() }
                 NightDivider()
-                ToggleRow(title: "Only my voice",
-                          detail: store.myVoiceEnrolled ? "Skip speech chunks that clearly differ from your enrolled voice"
-                              : "Set up My voice in Settings › Meetings",
-                          isOn: Binding(get: { store.myVoiceEnrolled && onlyMyVoice }, set: { onlyMyVoice = $0 }))
-                    .disabled(!store.myVoiceEnrolled)
+                // 0.9.1.0: Only my voice is part of Pro.
+                if pro.isPro {
+                    ToggleRow(title: "Only my voice",
+                              detail: store.myVoiceEnrolled ? "Skip speech chunks that clearly differ from your enrolled voice"
+                                  : "Set up My voice in Settings › Meetings",
+                              isOn: Binding(get: { store.myVoiceEnrolled && onlyMyVoice }, set: { onlyMyVoice = $0 }))
+                        .disabled(!store.myVoiceEnrolled)
+                } else {
+                    SettingRow(title: "Only my voice", detail: "Skip speech that isn't yours. Part of Scribe Pro.") {
+                        Button("Upgrade") { pro.ask(.myVoice) }.buttonStyle(NightButtonStyle(kind: .secondary, height: 28))
+                    }
+                }
             }
             SettingsCard(title: "Shortcuts", footer: "Press Esc while talking to cancel. A quick tap of the hold key does nothing, and so does using it in a shortcut like ⌥←.") {
                 SettingRow(title: "Dictation shortcut", detail: "Hold to talk, release to paste where your cursor is") {
@@ -964,6 +980,7 @@ enum DockPolicy {
 // MARK: - Meetings
 
 struct MeetingsSettingsTab: View {
+    @ObservedObject private var pro = ProModel.shared
     @AppStorage("noiseCleanup") private var noiseCleanup = false
     @AppStorage("meetingSystemAudio") private var systemAudio = true
     @AppStorage("showMeetingScroll") private var showMeetingScroll = true
@@ -988,9 +1005,16 @@ struct MeetingsSettingsTab: View {
                 ToggleRow(title: "Show the capsule while a meeting records", detail: "A red dot and a timer at the edge of the screen", isOn: $showMeetingScroll)
                 NightDivider()
                 // 0.9.0.1: LiveTranscript.swift. Paused while you dictate; the final transcript is unchanged.
-                ToggleRow(title: "Show live transcript",
-                          detail: "A rough transcript on the meeting page while you record, about 10 seconds behind. Speakers and notes are added when you stop. Pauses while you dictate.",
-                          isOn: $showLiveTranscript)
+                // 0.9.1.0: the live transcript is part of Pro.
+                if pro.isPro {
+                    ToggleRow(title: "Show live transcript",
+                              detail: "A rough transcript on the meeting page while you record, about 10 seconds behind. Speakers and notes are added when you stop. Pauses while you dictate.",
+                              isOn: $showLiveTranscript)
+                } else {
+                    SettingRow(title: "Show live transcript", detail: "See the words while the meeting records. Part of Scribe Pro.") {
+                        Button("Upgrade") { pro.ask(.liveTranscript) }.buttonStyle(NightButtonStyle(kind: .secondary, height: 28))
+                    }
+                }
                 NightDivider()
                 // 0.8.1: WordsFirst.swift. Auto by default: only when the recording measures loud
                 // (it helps in loud rooms and adds a little false speech in quiet ones, BENCHMARKS §L/§N).

@@ -137,10 +137,12 @@ struct MeetingsPage: View {
     @Binding var query: String
     @State private var renaming: UUID?
     @State private var renameText = ""
+    /// 0.9.1.0: on Free, meetings older than 30 days are hidden (kept on this Mac, never deleted).
+    @ObservedObject private var pro = ProModel.shared
 
     var body: some View {
         Group {
-            if let id = selected, store.meetings.contains(where: { $0.id == id }) {
+            if let id = selected, let sm = store.meetings.first(where: { $0.id == id }), pro.isVisible(sm) {
                 MeetingDetailView(meetingID: id, onBack: back).id(id)
                     .transition(.opacity)
             } else {
@@ -157,10 +159,13 @@ struct MeetingsPage: View {
 
     private var dashboardPage: some View {
         // 0.9: results in ranked order (MeetingSearch), all meetings newest first otherwise.
+        // 0.9.1.0: Free searches and lists only the meetings it shows (the last 30 days).
+        let visible = pro.visibleMeetings(store.meetings)
+        let hidden = store.meetings.count - visible.count
         let ranked = query.isEmpty ? [] : store.search(query)
         let found = Dictionary(ranked.map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a })
-        let byID = Dictionary(store.meetings.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let shown = query.isEmpty ? store.meetings.sorted { $0.date > $1.date } : ranked.compactMap { byID[$0.id] }
+        let byID = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let shown = query.isEmpty ? visible.sorted { $0.date > $1.date } : ranked.compactMap { byID[$0.id] }
         let dash = store.meetingsDashboard()
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -187,6 +192,11 @@ struct MeetingsPage: View {
                     .padding(.bottom, 4)
                     if shown.isEmpty {
                         Text("Nothing matches “\(query)”").font(.nightSecondary).foregroundStyle(Night.text3).padding(.top, 14)
+                    }
+                    if hidden > 0 {
+                        ProLockedCard(feature: .fullHistory)
+                            .padding(.vertical, 8)
+                            .accessibilityLabel("\(hidden) older meetings are hidden on Free")
                     }
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(shown) { m in

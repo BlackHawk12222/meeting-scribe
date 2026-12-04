@@ -15,6 +15,8 @@ struct LiveMeetingView: View {
     @EnvironmentObject var recorder: Recorder
     /// Snapshot: a frozen frame without a microphone.
     var preview: LivePreview?
+    /// 0.9.0.2: shared with the top bar so its Record pill flows into this page's Stop button.
+    var recordNS: Namespace.ID? = nil
 
     private var tape: LevelTape { preview?.tape ?? model.meetingTape }
     private var audioProblem: Recorder.AudioProblem? { preview?.problem ?? (preview == nil ? recorder.problem : nil) }
@@ -22,19 +24,18 @@ struct LiveMeetingView: View {
     private var elapsed: TimeInterval { preview?.elapsed ?? recorder.elapsed }
     private var tooLoud: Bool { preview.map { $0.tooLoud } ?? recorder.tooLoud }
     @AppStorage(LiveTranscript.settingKey) private var showLive = true
-    private var liveOn: Bool { preview.map { $0.liveText != nil } ?? showLive }
+    /// 0.9.1.0: the live transcript is part of Pro.
+    private var liveOn: Bool { preview.map { $0.liveText != nil } ?? (showLive && ProModel.shared.isPro) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 Text("New meeting").font(.nightDisplay).tracking(-0.3).foregroundStyle(Night.text)
-                LiveChip(text: "Recording · \(Night.clock(elapsed))")
                 Spacer(minLength: 12)
-                Button { model.toggleMeetingRecording() } label: {
-                    Label("Stop & write notes", systemImage: "stop.fill")
-                }
-                .buttonStyle(.nightPrimary)
-                .disabled(preview == nil && !recorder.isRecording)
+                // 0.9.0.2: one Stop button (the top-bar pill moved here), with the timer on it.
+                RecordPill(recording: true, elapsed: elapsed, writeNotes: true) { model.toggleMeetingRecording() }
+                    .recordMatch(recordNS)
+                    .disabled(preview == nil && !recorder.isRecording)
             }
             .frame(height: Night.headerHeight)
             VStack(spacing: Night.cardGap) {

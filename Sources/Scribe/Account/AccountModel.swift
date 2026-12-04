@@ -201,7 +201,8 @@ final class AccountModel: ObservableObject {
     func recoveryKeySaved(store: Store) async {
         guard case .showRecoveryKey(let email, _) = phase else { return }
         phase = .signedIn(email: email)
-        await syncNow(store: store)
+        // 0.9.1.0: encrypted sync is part of Pro.
+        if ProModel.shared.isPro { await syncNow(store: store) }
     }
 
     /// Second Mac: the typed recovery key must open the server's key check.
@@ -224,7 +225,7 @@ final class AccountModel: ObservableObject {
             self.key = k
             self.phase = .signedIn(email: email)
         }
-        if isSignedIn { await syncNow(store: store) }
+        if isSignedIn && ProModel.shared.isPro { await syncNow(store: store) }
     }
 
     // MARK: Sync
@@ -291,6 +292,18 @@ final class AccountModel: ObservableObject {
         phase = .signedOut
         notice = "Your account and its cloud data are deleted. Everything on this Mac stays."
     }
+
+    // MARK: Pro (0.9.1.0)
+
+    /// The signed-in session for Pro calls (any phase that has one), refreshed when it's about to expire.
+    func proSession() async -> SupabaseSession? {
+        guard !previewOnly, session != nil else { return nil }
+        return try? await validSession()
+    }
+
+    var proClient: SupabaseClient? { previewOnly ? nil : client }
+    /// Snapshots: a signed-in preview counts as having a session (it still never calls a server).
+    var hasSession: Bool { previewOnly ? isSignedIn : session != nil }
 
     // MARK: Helpers
 
