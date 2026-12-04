@@ -66,6 +66,8 @@ struct MeetingDetailView: View {
     @State private var chipKey: String?
     @State private var moreOpen = false
     @State private var copied = false
+    /// 0.9.1.0: smart notes and PDF/Markdown export are part of Pro.
+    @ObservedObject private var pro = ProModel.shared
     @FocusState private var titleFocused: Bool
     @State private var tab = MeetingDetailView.startTab
     /// 0.9 snapshots: open on the transcript.
@@ -202,14 +204,14 @@ struct MeetingDetailView: View {
     private func moreMenu(_ m: Meeting) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(ExportFormat.allCases) { f in
-                Button { moreOpen = false; export(m, f) } label: {
-                    Label("Export \(f.label)", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                Button { moreOpen = false; if f.needsPro && !pro.isPro { pro.ask(.export) } else { export(m, f) } } label: {
+                    Label("Export \(f.label)" + (f.needsPro && !pro.isPro ? " · Pro" : ""), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(MenuRowStyle())
                 .disabled(m.status != .done)
             }
-            Button { moreOpen = false; copyMarkdown(m) } label: {
-                Label("Copy as Markdown (for Notion)", systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            Button { moreOpen = false; if pro.isPro { copyMarkdown(m) } else { pro.ask(.export) } } label: {
+                Label("Copy as Markdown (for Notion)" + (pro.isPro ? "" : " · Pro"), systemImage: "doc.richtext").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(MenuRowStyle())
             .disabled(m.status != .done)
@@ -380,8 +382,13 @@ struct MeetingDetailView: View {
                     }
                     .padding(.top, 12)
                 }
+                // 0.9.1.0: decisions + action items (smart notes) are part of Pro; they're still
+                // written on Free (nothing lost), just shown with Pro.
+                if !pro.isPro {
+                    ProLockedCard(feature: .smartNotes).padding(.top, 24)
+                }
                 // 0.9: what the group decided.
-                if let ds = n.decisions, !ds.isEmpty {
+                if pro.isPro, let ds = n.decisions, !ds.isEmpty {
                     HairlineHeader(title: "Decisions") {
                         Text("\(ds.count)").font(.nightSecondary).foregroundStyle(Night.text3)
                     }
@@ -401,14 +408,16 @@ struct MeetingDetailView: View {
                     }
                     .padding(.top, 12)
                 }
-                HairlineHeader(title: "Action items") {
-                    Text("\(n.actionItems.count)").font(.nightSecondary).foregroundStyle(Night.text3)
-                }
-                .padding(.top, 24)
-                if n.actionItems.isEmpty {
-                    Text("Nothing to follow up on.").font(.nightBody).foregroundStyle(Night.text2).padding(.top, 12)
-                } else {
-                    ForEach(n.actionItems) { a in actionRow(m, a) }
+                if pro.isPro {
+                    HairlineHeader(title: "Action items") {
+                        Text("\(n.actionItems.count)").font(.nightSecondary).foregroundStyle(Night.text3)
+                    }
+                    .padding(.top, 24)
+                    if n.actionItems.isEmpty {
+                        Text("Nothing to follow up on.").font(.nightBody).foregroundStyle(Night.text2).padding(.top, 12)
+                    } else {
+                        ForEach(n.actionItems) { a in actionRow(m, a) }
+                    }
                 }
                 Text(footnote(n)).font(.nightMeta).foregroundStyle(Night.text3).padding(.top, 14)
                     .fixedSize(horizontal: false, vertical: true)
@@ -628,8 +637,8 @@ struct MeetingDetailView: View {
         if let n = m.notes {
             out += "\nSummary\n\(n.summary)\n"
             if !n.keyPoints.isEmpty { out += "\nKey points\n" + n.keyPoints.map { "- \($0)" }.joined(separator: "\n") + "\n" }
-            if let ds = n.decisions, !ds.isEmpty { out += "\nDecisions\n" + ds.map { "- \($0)" }.joined(separator: "\n") + "\n" }
-            if !n.actionItems.isEmpty {
+            if pro.isPro, let ds = n.decisions, !ds.isEmpty { out += "\nDecisions\n" + ds.map { "- \($0)" }.joined(separator: "\n") + "\n" }
+            if pro.isPro, !n.actionItems.isEmpty {
                 out += "\nAction items\n" + n.actionItems.map { "- [\($0.done ? "x" : " ")] \($0.task) (\($0.owner))" }.joined(separator: "\n") + "\n"
             }
         }

@@ -177,7 +177,8 @@ struct AccountSection: View {
                 }
                 Spacer(minLength: 10)
                 if account.busy { CapsuleSpinner() }
-                Button { Task { await account.syncNow(store: store) } } label: { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+                // 0.9.1.0: encrypted sync is part of Pro.
+                Button { if ProModel.shared.isPro { Task { await account.syncNow(store: store) } } else { ProModel.shared.ask(.sync) } } label: { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
                     .buttonStyle(NightButtonStyle(kind: .primary, height: 32))
                     .disabled(account.busy)
             }

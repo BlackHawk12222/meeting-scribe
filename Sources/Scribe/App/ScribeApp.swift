@@ -77,7 +77,8 @@ final class AppModel: ObservableObject {
         recorder.$isRecording.removeDuplicates().sink { [weak self] on in
             guard let self else { return }
             self.consent.recordingChanged(on)
-            if on { self.live.start() } else { self.live.cancel() }
+            // 0.9.1.0: the live transcript is part of Pro.
+            if on && ProModel.shared.isPro { self.live.start() } else { self.live.cancel() }
             if on && UserDefaults.standard.object(forKey: "showMeetingScroll") as? Bool ?? true {
                 self.meetingTape.reset()
                 self.meetingOverlay.show(MeetingOverlayView(recorder: self.recorder, tape: self.meetingTape))
@@ -100,6 +101,7 @@ final class AppModel: ObservableObject {
         permissions.refresh()
         AccessibilityHelp.showAtLaunchIfNeeded()
         GitHubSync.shared.kick()          // send anything left in the queue from last time
+        ProModel.shared.start()          // 0.9.1.0: read this account's plan (Pro preview, Stripe test mode)
     }
 
     /// 0.7.5: scribe://auth-callback… (the sign-in email's link).
@@ -107,6 +109,8 @@ final class AppModel: ObservableObject {
         AppLog.log("opened URL scribe://\(url.host ?? "")")      // never the tokens/code
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true || $0.title == "Scribe" }?.makeKeyAndOrderFront(nil)
+        // 0.9.1.0: scribe://checkout?status=… (back from Stripe Checkout / the billing portal).
+        if ProModel.shared.handleCallback(url) { return }
         openProfileRequest = true
         Task { await AccountModel.shared.handleCallback(url) }
     }
@@ -133,6 +137,12 @@ final class AppModel: ObservableObject {
                 }
             }
         } else {
+            // 0.9.1.0: Free includes 3 meetings a week. A recording that's running is never stopped.
+            guard ProModel.shared.canStartMeeting(store.meetings) else {
+                ProModel.shared.ask(.unlimitedMeetings)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
             Task {
                 guard await Recorder.requestPermission() else {
                     AppLog.log("meeting not started: microphone \(Permissions.micName(AVCaptureDevice.authorizationStatus(for: .audio)))")

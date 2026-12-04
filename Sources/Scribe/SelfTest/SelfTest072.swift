@@ -26,6 +26,10 @@ enum SelfTest072 {
     static func run() async -> [String: Any] {
         var out: [String: Any] = [:]
         var failures: [String] = []
+        // 0.9.1.0: Scribe Pro gates (limits, 30-day hide, no data loss, grace period, override).
+        let a0910 = await SelfTest0910.run()
+        out["v0910_pro"] = a0910.0; failures += a0910.1
+        SelfTest.mark("v0910_pro done")
         let theme = await MainActor.run { themeCheck() }
         out["theme"] = theme.0; failures += theme.1
         SelfTest.mark("theme done")

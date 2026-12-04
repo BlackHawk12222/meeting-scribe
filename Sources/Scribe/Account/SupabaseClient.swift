@@ -230,6 +230,21 @@ final class SupabaseClient: @unchecked Sendable {
         _ = try await send("POST", "/rest/v1/rpc/delete_my_account", json: [:], token: s.accessToken)
     }
 
+    // MARK: Pro (0.9.1.0 preview, Stripe test mode; backend/supabase/functions)
+
+    /// The caller's own row of `entitlements` (row-level security: only their own), as PostgREST JSON.
+    func fetchEntitlementRows(_ s: SupabaseSession) async throws -> Data {
+        try await send("GET", "/rest/v1/entitlements?select=plan,status,pro_until", token: s.accessToken)
+    }
+
+    /// Calls an Edge Function (create-checkout / customer-portal) and returns the link it made.
+    func functionLink(_ name: String, _ s: SupabaseSession, json: [String: Any]) async throws -> URL {
+        let d = try await send("POST", "/functions/v1/" + name, json: json, token: s.accessToken)
+        guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let u = o["url"] as? String, let url = URL(string: u), url.scheme == "https" else { throw ClientError.badResponse }
+        return url
+    }
+
     // MARK: Plumbing
 
     private func send(_ method: String, _ path: String, json: [String: Any]? = nil, body: Data? = nil,
