@@ -12,6 +12,8 @@ import AppKit
 final class Store: ObservableObject {
     @Published var meetings: [Meeting] = []
     @Published var people: [Person] = []
+    /// 0.9.2: voices to fold into Background in every meeting (Store+Background.swift).
+    @Published var ignoredVoices: [IgnoredVoice] = []
     @Published var engineStatus: String = "Starting…"
     @Published var engineReady = false
     /// 0.7.2: the dictation model files are on disk (loading may still be going on). Dictation
@@ -39,6 +41,7 @@ final class Store: ObservableObject {
     private var meetingsURL: URL { folder.appendingPathComponent("meetings.json") }
     private var voicesURL: URL { folder.appendingPathComponent("voices.json") }
     private var dictationsURL: URL { folder.appendingPathComponent("dictations.json") }
+    private var ignoredVoicesURL: URL { folder.appendingPathComponent("ignored-voices.json") }
 
     init(folder: URL? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -87,6 +90,9 @@ final class Store: ObservableObject {
         if let d = try? Data(contentsOf: dictationsURL), let x = try? dec.decode([DictationEntry].self, from: d) {
             dictations = x
         }
+        if let d = try? Data(contentsOf: ignoredVoicesURL), let x = try? dec.decode([IgnoredVoice].self, from: d) {
+            ignoredVoices = x
+        }
         loadDictationLedger()
         loadProfile()
     }
@@ -97,8 +103,8 @@ final class Store: ObservableObject {
     /// Before, every dictation re-wrote every meeting and voice as pretty-printed JSON on the
     /// main thread. Quitting waits for the last save (flushSaves, AppDelegate).
     func save() {
-        let m = meetings, p = people, d = dictations
-        let urls = (meetingsURL, voicesURL, dictationsURL)
+        let m = meetings, p = people, d = dictations, iv = ignoredVoices
+        let urls = (meetingsURL, voicesURL, dictationsURL, ignoredVoicesURL)
         let serial = saveSerial
         let ticket = serial.next()
         Self.saveQueue.async {
@@ -108,6 +114,9 @@ final class Store: ObservableObject {
             try? enc.encode(m).write(to: urls.0, options: .atomic)
             try? enc.encode(p).write(to: urls.1, options: .atomic)
             try? enc.encode(d).write(to: urls.2, options: .atomic)
+            if !iv.isEmpty || FileManager.default.fileExists(atPath: urls.3.path) {
+                try? enc.encode(iv).write(to: urls.3, options: .atomic)
+            }
         }
     }
 
@@ -346,6 +355,7 @@ final class Store: ObservableObject {
             meetings[j].processingSeconds = Date().timeIntervalSince(started)
             meetings[j].status = .done
             applyLibrary(to: id)
+            applyBackgroundRules(to: id, samples: samples)
         } catch {
             if let j = index(of: id) {
                 meetings[j].status = .failed
@@ -446,11 +456,15 @@ final class Store: ObservableObject {
         guard let m = meetings.first(where: { $0.id == id }), !m.utterances.isEmpty,
               !notesInProgress.contains(id) else { return }
         notesInProgress.insert(id)
-        let lines = m.utterances.map { NotesLine(speaker: displayName(m, key: $0.speakerKey), text: $0.text) }
+        defer { notesInProgress.remove(id) }
+        // 0.9.2: Background speakers (announcers, ignored voices…) are left out of the notes.
+        let fg = m.foreground()
+        let leftOut = BackgroundSpeakers.keys(m, onlyNamed: BackgroundSpeakers.onlyNamed).sorted()
+        let lines = fg.utterances.map { NotesLine(speaker: displayName(m, key: $0.speakerKey), text: $0.text) }
         let useAI = UserDefaults.standard.object(forKey: "aiNotes") as? Bool ?? true
-        let notes = await NotesMaker.make(lines: lines, useAI: useAI)
+        var notes = await NotesMaker.make(lines: lines, useAI: useAI)
+        notes.leftOut = leftOut
         if let j = index(of: id) { meetings[j].notes = notes }
-        notesInProgress.remove(id)
         save()
         syncMeeting(id)
     }
@@ -487,7 +501,10 @@ final class Store: ObservableObject {
     }
 
     func searchHits(_ query: String) -> [MeetingSearch.Hit] {
-        MeetingSearch.search(query, meetings: meetings, name: { self.displayName($0, key: $1) },
+        // 0.9.2: Background speakers' lines are not searched.
+        let onlyNamed = BackgroundSpeakers.onlyNamed
+        return MeetingSearch.search(query, meetings: meetings.map { $0.foreground(onlyNamed: onlyNamed) },
+                             name: { self.displayName($0, key: $1) },
                              people: { m in m.clusters.compactMap { self.person($0.personID)?.name } })
     }
 
@@ -540,6 +557,7 @@ final class Store: ObservableObject {
             meetings[j].utterances = SpeechEngine.utterances(words: words, segments: segments)
             meetings[j].status = .done
             applyLibrary(to: id)
+            applyBackgroundRules(to: id, samples: samples)
         } catch {
             if let j = index(of: id) {
                 meetings[j].status = .failed

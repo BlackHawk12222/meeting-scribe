@@ -70,6 +70,12 @@ struct MeetingDetailView: View {
     @ObservedObject private var pro = ProModel.shared
     @FocusState private var titleFocused: Bool
     @State private var tab = MeetingDetailView.startTab
+    /// 0.9.2 Background speakers: "Only people I named", unfolded Background rows, the Undo toast.
+    @AppStorage(BackgroundSpeakers.onlyNamedKey) private var onlyNamed = false
+    @State private var openBackground: Set<UUID> = []
+    @State private var undo: (text: String, state: Store.BackgroundState)?
+    /// Snapshots: open every Background row.
+    @MainActor static var startBackgroundOpen = false
     /// 0.9 snapshots: open on the transcript.
     @MainActor static var startTab = DetailTab.notes
     enum DetailTab: String, CaseIterable { case notes = "Notes", transcript = "Transcript" }
@@ -85,6 +91,8 @@ struct MeetingDetailView: View {
                     if m.status == .done {
                         tiles(m).padding(.top, 20)
                         if let c = unnamed(m).first { notice(m, c, count: unnamed(m).count).padding(.top, 12) }
+                        if let g = announcerPreview(m) { announcerNotice(m, g.0, g.1).padding(.top, 12) }
+                        if let u = undo { undoToast(u.text, u.state).padding(.top, 12) }
                         if tab == .notes {
                             HStack(alignment: .top, spacing: 36) {
                                 notesColumn(m).frame(maxWidth: .infinity, alignment: .leading)
@@ -133,7 +141,80 @@ struct MeetingDetailView: View {
     }
 
     private func unnamed(_ m: Meeting) -> [SpeakerCluster] {
-        m.clusters.filter { $0.personID == nil }.sorted { $0.talkSeconds > $1.talkSeconds }
+        let bg = BackgroundSpeakers.keys(m, onlyNamed: onlyNamed)
+        return m.clusters.filter { $0.personID == nil && !bg.contains($0.key) }.sorted { $0.talkSeconds > $1.talkSeconds }
+    }
+
+    // MARK: Background speakers (0.9.2)
+
+    /// The first speaker the announcer guess flagged (not dismissed, not already in Background).
+    private func announcerPreview(_ m: Meeting) -> (SpeakerCluster, AnnouncerGuess)? {
+        let bg = BackgroundSpeakers.keys(m, onlyNamed: onlyNamed)
+        for c in m.clusters.sorted(by: { $0.talkSeconds > $1.talkSeconds }) {
+            if let g = c.announcerGuess, !g.dismissed, !bg.contains(c.key), c.personID == nil { return (c, g) }
+        }
+        return nil
+    }
+
+    private func announcerNotice(_ m: Meeting, _ c: SpeakerCluster, _ g: AnnouncerGuess) -> some View {
+        HStack(spacing: 12) {
+            Text("Preview")
+                .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.white)
+                .padding(.horizontal, 7).frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: Night.rControl, style: .continuous).fill(Night.posterIndigo))
+                .accessibilityLabel("Preview feature")
+            (Text("\(store.displayName(m, key: c.key)) may be an announcer or a TV. ").font(.nightHeadline).foregroundColor(Night.text)
+             + Text(BackgroundSpeakers.sentence(g.reasons)).font(.nightBody).foregroundColor(Night.text2))
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button { audio.playSpeaker(m, key: c.key, store: store) } label: { Label("Listen", systemImage: "play") }
+                .buttonStyle(.nightSecondary)
+            Button("Not now") { store.dismissAnnouncerGuess(meetingID: m.id, key: c.key) }
+                .buttonStyle(.nightGhost)
+            Button("Move to Background") { markNotImportant(m, c.key) }
+                .buttonStyle(.nightPrimary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(NightCardBackground())
+    }
+
+    private func undoToast(_ text: String, _ state: Store.BackgroundState) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: Night.iconRegular)).foregroundStyle(Night.text3)
+                .accessibilityHidden(true)
+            Text(text).font(.nightBody).foregroundStyle(Night.text).lineLimit(1)
+            Spacer(minLength: 8)
+            Button("Undo") { store.restoreBackground(state); undo = nil }
+                .buttonStyle(.nightSecondary)
+            Button { undo = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(NightIconButtonStyle(size: 24))
+                .accessibilityLabel("Close")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(NightCardBackground())
+    }
+
+    private func markNotImportant(_ m: Meeting, _ key: String) {
+        let name = store.displayName(m, key: key)
+        if let before = store.setNotImportant(meetingID: m.id, key: key, true) {
+            undo = ("\(name) moved to Background", before)
+        }
+    }
+
+    private func bringBack(_ m: Meeting, _ key: String) {
+        let name = store.displayName(m, key: key)
+        if let before = store.setNotImportant(meetingID: m.id, key: key, false) {
+            undo = ("\(name) is back in the transcript and notes", before)
+        }
+    }
+
+    private func ignoreVoice(_ m: Meeting, _ key: String) {
+        let name = store.displayName(m, key: key)
+        guard let before = store.backgroundState(meetingID: m.id, key: key),
+              store.alwaysIgnore(meetingID: m.id, key: key) != nil else { return }
+        undo = ("\(name) moved to Background. Scribe will fold this voice in new meetings (Settings › Meetings)", before)
     }
 
     // MARK: Header
@@ -421,6 +502,16 @@ struct MeetingDetailView: View {
                 }
                 Text(footnote(n)).font(.nightMeta).foregroundStyle(Night.text3).padding(.top, 14)
                     .fixedSize(horizontal: false, vertical: true)
+                // 0.9.2: Background speakers changed since these notes were written.
+                if store.notesLeftOutChanged(m) {
+                    HStack(spacing: 8) {
+                        Text("Background speakers changed since these notes were written.")
+                            .font(.nightMeta).foregroundStyle(Night.text3)
+                        Button("Redo notes") { Task { await store.makeNotes(m.id) } }
+                            .buttonStyle(NightButtonStyle(kind: .ghost, height: 24))
+                    }
+                    .padding(.top, 6)
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -488,12 +579,18 @@ struct MeetingDetailView: View {
 
     private func whoTalked(_ m: Meeting) -> some View {
         let total = max(1, m.clusters.reduce(0) { $0 + $1.talkSeconds })
-        let rows = m.clusters.sorted { $0.talkSeconds > $1.talkSeconds }
+        let bg = BackgroundSpeakers.keys(m, onlyNamed: onlyNamed)
+        // Background speakers last, then most talk time first.
+        let rows = m.clusters.sorted { a, b in
+            let fa = bg.contains(a.key), fb = bg.contains(b.key)
+            if fa != fb { return !fa }
+            return a.talkSeconds > b.talkSeconds
+        }
         return VStack(alignment: .leading, spacing: 0) {
             HairlineHeader(title: "Who talked")
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(rows) { c in
-                    speakerRow(m, c, share: c.talkSeconds / total)
+                    speakerRow(m, c, share: c.talkSeconds / total, background: bg.contains(c.key))
                 }
             }
             .padding(.top, 14)
@@ -504,16 +601,19 @@ struct MeetingDetailView: View {
         }
     }
 
-    private func speakerRow(_ m: Meeting, _ c: SpeakerCluster, share: Double) -> some View {
+    private func speakerRow(_ m: Meeting, _ c: SpeakerCluster, share: Double, background: Bool = false) -> some View {
         let person = store.person(c.personID)
         let suggestion = store.person(c.suggestedPersonID)
-        let color = person.map { Palette.color($0.colorIndex) } ?? Night.unnamed
+        let color = background ? Night.line2 : (person.map { Palette.color($0.colorIndex) } ?? Night.unnamed)
         let name = store.displayName(m, key: c.key)
         return HStack(spacing: 12) {
             Button { chipKey = c.key } label: {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.nightBody).foregroundStyle(Night.text).lineLimit(1)
+                    Text(name).font(.nightBody).foregroundStyle(background ? Night.text3 : Night.text).lineLimit(1)
                     if c.isCall == true { CallTag() }
+                    if background {
+                        Text("Background").font(.nightMeta).foregroundStyle(Night.text3).lineLimit(1)
+                    }
                     if let s = suggestion, person == nil {
                         Text("maybe \(s.name)?").font(.nightMeta).foregroundStyle(Night.accent).lineLimit(1)
                     }
@@ -537,7 +637,7 @@ struct MeetingDetailView: View {
                 .frame(width: 40, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(name), \(Int((share * 100).rounded())) percent of the talking")
+        .accessibilityLabel("\(name), \(Int((share * 100).rounded())) percent of the talking\(background ? ", in Background" : "")")
     }
 
     private func choiceRow(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
@@ -574,6 +674,16 @@ struct MeetingDetailView: View {
                 NightDivider().padding(.vertical, 4)
                 choiceRow("Not them / unknown", "person.fill.questionmark") { store.clearSpeaker(meetingID: m.id, clusterKey: c.key) }
             }
+            // 0.9.2: announcers, PA, TV.
+            NightDivider().padding(.vertical, 4)
+            if BackgroundSpeakers.isBackground(c, in: m, onlyNamed: onlyNamed) {
+                choiceRow("Bring back from Background", "arrow.up.left.and.arrow.down.right") { bringBack(m, c.key) }
+            } else {
+                choiceRow("Not important (move to Background)", "arrow.down.right.and.arrow.up.left") { markNotImportant(m, c.key) }
+            }
+            if c.background != .ignoredVoice, !(c.centroid.isEmpty && c.spanEmbeddings.isEmpty) {
+                choiceRow("Always ignore this voice", "speaker.slash") { ignoreVoice(m, c.key) }
+            }
         }
         .padding(8)
         .frame(width: 250)
@@ -584,7 +694,86 @@ struct MeetingDetailView: View {
 
     private func transcript(_ m: Meeting) -> some View {
         LazyVStack(alignment: .leading, spacing: 18) {
-            ForEach(m.utterances) { u in
+            ForEach(BackgroundSpeakers.rows(m, onlyNamed: onlyNamed)) { row in
+                switch row {
+                case .line(let u): line(m, u)
+                case .background(let us): backgroundRow(m, us)
+                }
+            }
+        }
+        .sheet(item: $editingLine) { u in
+            EditTextSheet(title: "Edit line", original: u.text) {
+                _ = store.editUtterance(meetingID: m.id, utteranceID: u.id, text: $0)
+            }
+        }
+        .frame(maxWidth: Brand.readingWidth, alignment: .leading)
+    }
+
+    /// 0.9.2: consecutive Background lines folded into one grey row (click to unfold).
+    private func backgroundRow(_ m: Meeting, _ us: [Utterance]) -> some View {
+        let id = us.first?.id ?? UUID()
+        let open = openBackground.contains(id) || Self.startBackgroundOpen
+        let keys = Array(Set(us.map(\.speakerKey))).sorted()
+        let names = keys.map { store.displayName(m, key: $0) }.joined(separator: ", ")
+        let secs = us.reduce(0.0) { $0 + max(0, $1.end - $1.start) }
+        let why = keys.compactMap { k in m.clusters.first { $0.key == k }.flatMap { BackgroundSpeakers.reason($0, in: m, onlyNamed: onlyNamed) } }
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if openBackground.contains(id) { openBackground.remove(id) } else { openBackground.insert(id) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: Night.iconSmall, weight: .semibold)).foregroundStyle(Night.text3)
+                        .frame(width: 12)
+                    Text("Background").font(.nightHeadline).foregroundStyle(Night.text2)
+                    Text("\(names) · \(us.count) \(us.count == 1 ? "line" : "lines") · \(Exporter.clock(secs).dropFirst(3))")
+                        .font(.nightSecondary).foregroundStyle(Night.text3).lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let w = Set(why).sorted().first {
+                        Text(w).font(.nightMeta).foregroundStyle(Night.text3)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: Night.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Background, \(names), \(us.count) lines, \(open ? "open" : "folded")")
+            .accessibilityHint("Left out of notes, search and export")
+            if open {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(us) { u in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Button(Exporter.clock(u.start)) { audio.play(url: store.audioURL(for: m), from: u.start) }
+                                .buttonStyle(.plain)
+                                .font(.nightMeta).monospacedDigit()
+                                .foregroundStyle(Night.text3)
+                                .help("Play from here")
+                            Text("\(store.displayName(m, key: u.speakerKey)): \(u.text)")
+                                .font(.nightBody).foregroundStyle(Night.text3).lineSpacing(3)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(keys, id: \.self) { k in
+                            Button("Bring back \(store.displayName(m, key: k))") { bringBack(m, k) }
+                                .buttonStyle(NightButtonStyle(kind: .secondary, height: 26))
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+                .padding(.leading, 20)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: Night.rCard, style: .continuous).fill(Night.well))
+        .overlay(RoundedRectangle(cornerRadius: Night.rCard, style: .continuous).strokeBorder(Night.line, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func line(_ m: Meeting, _ u: Utterance) -> some View {
                 let c = m.clusters.first { $0.key == u.speakerKey }
                 let color = store.person(c?.personID).map { Palette.color($0.colorIndex) } ?? Night.unnamed
                 let name = store.displayName(m, key: u.speakerKey)
@@ -619,15 +808,10 @@ struct MeetingDetailView: View {
                         .help("Fix this line")
                         .accessibilityLabel("Edit line")
                 }
-                .contextMenu { Button("Edit line…") { editingLine = u } }
-            }
-        }
-        .sheet(item: $editingLine) { u in
-            EditTextSheet(title: "Edit line", original: u.text) {
-                _ = store.editUtterance(meetingID: m.id, utteranceID: u.id, text: $0)
-            }
-        }
-        .frame(maxWidth: Brand.readingWidth, alignment: .leading)
+                .contextMenu {
+                    Button("Edit line…") { editingLine = u }
+                    Button("Speaker is not important") { markNotImportant(m, u.speakerKey) }
+                }
     }
 
     // MARK: Copy / export

@@ -53,6 +53,8 @@ enum Exporter {
     }
 
     static func render(_ m: Meeting, format: ExportFormat, name: (String) -> String) -> String {
+        // 0.9.2: Background speakers (announcers, ignored voices…) are left out of every export.
+        let m = m.foreground()
         switch format {
         case .txt:
             var out = "\(m.title)\n\(m.date.formatted(date: .long, time: .shortened))\n\n"
@@ -76,6 +78,7 @@ enum Exporter {
 
     /// 0.9: Notion-friendly Markdown.
     static func markdown(_ m: Meeting, name: (String) -> String) -> String {
+        let m = m.foreground()
         var out = "# \(mdEscape(m.title))\n\n"
         out += "\(m.date.formatted(date: .long, time: .shortened)) · \(clock(m.duration)) long\n\n"
         if let n = m.notes {
@@ -173,7 +176,7 @@ enum Exporter {
     /// A paginated PDF (US Letter, 0.75 in margins, page numbers). Empty data only if Core
     /// Graphics can't make a PDF context.
     static func pdf(_ m: Meeting, name: (String) -> String) -> Data {
-        let text = attributed(m, name: name)
+        let text = attributed(m.foreground(), name: name)
         let data = NSMutableData()
         var box = CGRect(origin: .zero, size: pageSize)
         let info: [CFString: Any] = [kCGPDFContextTitle: m.title, kCGPDFContextCreator: "Scribe"]

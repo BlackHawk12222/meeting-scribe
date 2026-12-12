@@ -83,6 +83,13 @@ Meetings list 300 pt. Poster tiles: Home 186 pt tall, other pages 120–132 pt.
 - **Meetings**: list (This week / Earlier) + detail: tiles (duration, speakers, action items),
   "speaker needs a name" notice, summary, action items with owner chips, Who talked.
 - **People**: unknown-voice banner, tiles, person cards with voice strength.
+- **Background speakers** (0.9.2, meeting transcript): a speaker marked Not important, an ignored
+  voice, or (with Only people I named) an unnamed speaker folds into one `well`-filled row with a
+  `line` hairline, radius 8 (`rCard`), 32 pt tall when folded: chevron, "Background" in `text2`,
+  names · lines · time in `text3`; unfolded lines are `nightBody` in `text3`, with a secondary
+  "Bring back …" button. Who talked lists them last with a `line2` bar and a "Background" caption.
+  The announcer guess is a notice card with a small indigo `#5B57D9` "Preview" label (radius 6).
+  No gradients, no emoji.
 - **Settings**: General, Dictation, Meetings, Vocabulary, Models, Updates.
 - **Profile** (the avatar in the rail): avatar (photo or initial), display name, member since,
   add/change/remove photo; tiles (words dictated all time, streak, words per minute, meetings);

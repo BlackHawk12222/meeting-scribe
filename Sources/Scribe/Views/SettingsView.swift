@@ -980,7 +980,9 @@ enum DockPolicy {
 // MARK: - Meetings
 
 struct MeetingsSettingsTab: View {
+    @EnvironmentObject var store: Store
     @ObservedObject private var pro = ProModel.shared
+    @AppStorage(BackgroundSpeakers.onlyNamedKey) private var onlyNamed = false
     @AppStorage("noiseCleanup") private var noiseCleanup = false
     @AppStorage("meetingSystemAudio") private var systemAudio = true
     @AppStorage("showMeetingScroll") private var showMeetingScroll = true
@@ -1028,6 +1030,46 @@ struct MeetingsSettingsTab: View {
                 ToggleRow(title: "Write notes with Apple Intelligence",
                           detail: AppleIntelligence.statusText + ". On-device. Otherwise Scribe picks key sentences and action items from the transcript itself.",
                           isOn: $aiNotes)
+            }
+            // 0.9.2: announcers, PA, TV (Engine/BackgroundSpeakers.swift).
+            SettingsCard(title: "Background voices",
+                         footer: "Background lines stay in the recording and the transcript (folded, in grey). They're left out of notes, search and export. Nothing is deleted.") {
+                ToggleRow(title: "Only people I named",
+                          detail: "Speakers without a name fold into Background, once a meeting has at least one named person.",
+                          isOn: $onlyNamed)
+                NightDivider()
+                IgnoredVoicesList()
+            }
+        }
+    }
+}
+
+/// Settings › Meetings › Background voices: the voices Scribe always folds away, with Un-ignore.
+struct IgnoredVoicesList: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingRow(title: "Ignored voices",
+                       detail: store.ignoredVoices.isEmpty
+                           ? "None yet. In a meeting, click a speaker's name and choose Always ignore this voice."
+                           : "Speakers who sound like these fold into Background in new meetings.") { EmptyView() }
+            ForEach(store.ignoredVoices) { v in
+                HStack(spacing: 10) {
+                    Image(systemName: "speaker.slash").font(.system(size: Night.iconRegular)).foregroundStyle(Night.text3)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(v.label).font(.nightBody).foregroundStyle(Night.text).lineLimit(1)
+                        Text("Ignored \(v.addedAt.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.nightMeta).foregroundStyle(Night.text3)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Un-ignore") { store.unignoreVoice(v.id) }
+                        .buttonStyle(NightButtonStyle(kind: .secondary, height: 26))
+                        .accessibilityLabel("Un-ignore \(v.label)")
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { NightDivider() }
             }
         }
     }

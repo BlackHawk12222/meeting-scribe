@@ -70,6 +70,15 @@ struct SpeakerCluster: Codable, Identifiable, Hashable {
     /// 0.8: this voice came from the Mac's sound (someone on a call), not the room microphone.
     /// nil in meetings processed before 0.8 (treated as room).
     var isCall: Bool? = nil
+    /// 0.9.2 Background (BackgroundSpeakers.swift): why this speaker is folded away (nil = it isn't,
+    /// unless "Only people I named" folds it).
+    var background: BackgroundMark? = nil
+    /// The ignored voice it matched (when `background == .ignoredVoice`).
+    var ignoredVoiceID: UUID? = nil
+    /// You brought this speaker back: no rule folds it again.
+    var keepInForeground: Bool? = nil
+    /// Preview: signs this is an announcer / PA / TV (suggestion only).
+    var announcerGuess: AnnouncerGuess? = nil
 }
 
 enum MeetingStatus: String, Codable {
@@ -127,6 +136,8 @@ struct MeetingNotes: Codable, Hashable {
     var note: String?
     /// 0.9: what the group decided ("We'll ship on Friday"). nil in notes made before 0.9.
     var decisions: [String]? = nil
+    /// 0.9.2: the Background speakers left out when these notes were written (nil = before 0.9.2).
+    var leftOut: [String]? = nil
 }
 
 /// One finished dictation (kept so you can copy it again if pasting didn't work).

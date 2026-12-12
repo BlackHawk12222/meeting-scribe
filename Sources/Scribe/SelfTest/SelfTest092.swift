@@ -27,7 +27,7 @@ enum SelfTest092 {
         var fail: [String] = []
         let v = fluidAudioVersion(); out["fluidaudio_version"] = v.0; fail += v.1
         let d = decodeTermsCheck(); out["decode_terms"] = d.0; fail += d.1
-        let bg = await MainActor.run { SelfTest092Background.run() }
+        let bg = await SelfTest092Background.run()
         out["background_speakers"] = bg.0; fail += bg.1
         SelfTest.mark("v092 background done")
         do {
@@ -171,7 +171,7 @@ enum SelfTest092 {
             out["campplus_lower_der_clean"] = b < a
             var noisyLower: Bool?
             if let na = derWF(out["crowd_5db"], .wespeaker), let nb = derWF(out["crowd_5db"], .campPlusV2) { noisyLower = nb < na }
-            out["campplus_lower_der_noisy"] = noisyLower ?? "n/a"
+            out["campplus_lower_der_noisy"] = noisyLower.map { $0 as Any } ?? "n/a"
             out["recommend_default"] = (b < a && noisyLower != false) ? SpeakerEmbeddingModel.campPlusV2.rawValue : SpeakerEmbeddingModel.wespeaker.rawValue
         } else {
             f.append("0.9.2 embedding A/B: DER missing for a model (see embedding_ab)")
