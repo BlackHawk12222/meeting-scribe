@@ -204,6 +204,8 @@ final class Store: ObservableObject {
     /// The vocabulary helper: download (100 MB, once) + load, or unload when switched off.
     /// Never blocks dictation; the text pass works without it.
     func prepareVocabularyBoost() async {
+        // 0.9.2: decode-time boosting for v3-family models (no helper model; v2 ignores it).
+        await SpeechEngine.shared.setDecodeVocabulary(Vocabulary.terms)
         guard Vocabulary.acousticBoost else {
             await SpeechEngine.shared.unloadVocabularyBoost()
             vocabularyBoostStatus = ""

@@ -100,6 +100,10 @@ enum SelfTest072 {
         let a084 = await SelfTest084.run()
         out["v084"] = a084.0; failures += a084.1
         SelfTest.mark("v084 done")
+        // 0.9.2 (last: it loads every model): FluidAudio 0.18.7, speaker-embedding + v3 vocabulary A/B, ignore unimportant speakers.
+        let a092 = await SelfTest092.run()
+        out["v092"] = a092.0; failures += a092.1
+        SelfTest.mark("v092 done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }

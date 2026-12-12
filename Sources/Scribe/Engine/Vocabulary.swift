@@ -71,6 +71,11 @@ enum Vocabulary {
     /// (Those swaps are now blocked by `guardAcoustic`, but it stays off by default.)
     static var acousticBoost: Bool { UserDefaults.standard.object(forKey: boostKey) as? Bool ?? false }
 
+    /// 0.9.2: decode-time boosting for Parakeet v3-family models (SpeechEngine.setDecodeVocabulary).
+    /// Uncommon terms only; v2 ignores it. Kept on by the SelfTest092 A/B (runner, synthetic voices).
+    static let decodeBiasKey = "vocabularyDecodeBias"
+    static var decodeBias: Bool { UserDefaults.standard.object(forKey: decodeBiasKey) as? Bool ?? true }
+
     static var terms: [VocabularyTerm] { terms(from: words) }
 
     static func terms(from list: [String]) -> [VocabularyTerm] {

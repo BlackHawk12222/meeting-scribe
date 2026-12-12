@@ -42,8 +42,14 @@ struct DiarizerSetting: Hashable, Sendable {
     /// overlapping speech (two people at once), which scores better but needs a "main speaker"
     /// pick before words are attached.
     var exclusive: Bool = true
+    /// 0.9.2: the model for Scribe's own voice vectors (cluster voiceprints, words-first, call
+    /// merge). nil = `SpeakerEmbeddingModel.active`. FluidAudio's VBx clustering always uses
+    /// WeSpeaker internally (SpeakerEmbedding.swift), so this never changes the diarizer itself.
+    var embedding: SpeakerEmbeddingModel? = nil
 
     static let auto = DiarizerSetting()
+    /// The same setting without the embedding choice: one FluidAudio diarizer serves both.
+    var diarizerKey: DiarizerSetting { var k = self; k.embedding = nil; return k }
     static let defaultFa = 0.2
 
     var label: String {
@@ -53,6 +59,7 @@ struct DiarizerSetting: Hashable, Sendable {
         if let a = fa { parts.append("Fa\(a)") }
         if let b = fb { parts.append("Fb\(b)") }
         if !exclusive { parts.append("overlap") }
+        if let e = embedding, e != .wespeaker { parts.append(e.rawValue) }
         return parts.isEmpty ? "auto" : parts.joined(separator: "_")
     }
 
@@ -249,6 +256,7 @@ actor SpeechEngine {
             asr = manager
             dictationAsr = second
             loadedModel = model
+            await applyDecodeVocabulary()
             if vad == nil, let v = await vadLoad { vad = v }
         }
         if vad == nil {
@@ -829,6 +837,49 @@ actor SpeechEngine {
 
     func unloadVocabularyBoost() { vocabularyBoost = nil; vocabularyBoostTerms = [] }
 
+    // MARK: Decode-time vocabulary (0.9.2, FluidAudio 0.18.7, v3-family models only)
+    //
+    // "Boost my words" for Parakeet v3 / Ultra: FluidAudio biases the decoder's top-K choices toward
+    // the terms while it decodes (no 100 MB CTC helper). Parakeet v2 (the default) ignores it, so the
+    // default dictation path is unchanged. Only uncommon terms are boosted: a term that is an
+    // everyday word ("Notion", "Scribe", "vex", "cad"), on the common-word list, or shorter than
+    // 3 letters ("V5") is never given to the decoder (an over-boost can't be undone afterwards).
+
+    private var decodeVocabularyTerms: [VocabularyTerm] = []
+    /// What was last handed to the loaded v3-family managers (self-test).
+    private(set) var decodeVocabularyApplied: [String] = []
+
+    /// The terms that may be boosted at decode time (pure; SelfTest092 checks it).
+    static func decodeTerms(_ terms: [VocabularyTerm], dict: Set<String>? = nil) -> [VocabularyTerm] {
+        let d = dict ?? Vocabulary.englishWords()
+        return terms.filter { t in
+            guard !t.commonWord else { return false }
+            let core = Vocabulary.core(t.text)
+            guard core.count >= 3, core.contains(where: \.isLetter) else { return false }
+            let words = t.text.split(whereSeparator: { $0 == " " || $0 == "-" }).map(String.init)
+            return !words.contains { w in
+                let c = Vocabulary.core(w)
+                return c.count < 3 || CommonWords.contains(c) || Vocabulary.isEnglishWord(c, dict: d)
+            }
+        }
+    }
+
+    /// Settings › Vocabulary changed (or launch): remember the list and apply it to a loaded v3 model.
+    func setDecodeVocabulary(_ terms: [VocabularyTerm]) async {
+        decodeVocabularyTerms = terms
+        await applyDecodeVocabulary()
+    }
+
+    private func applyDecodeVocabulary() async {
+        guard let model = loadedModel, model.version.isV3Family else { decodeVocabularyApplied = []; return }
+        let use = Vocabulary.decodeBias ? Self.decodeTerms(decodeVocabularyTerms) : []
+        let fa = use.map { CustomVocabularyTerm(text: $0.text, weight: nil, aliases: $0.aliases.isEmpty ? nil : $0.aliases) }
+        await asr?.setCustomVocabulary(fa)
+        await dictationAsr?.setCustomVocabulary(fa)
+        decodeVocabularyApplied = use.map(\.text)
+        Perf.log.info("decode-time vocabulary (\(model.rawValue, privacy: .public)): \(use.count) terms")
+    }
+
     /// How the last dictation load ran ("parallel …" or "serial …"), for the self-test.
     private(set) var lastParakeetLoad = ""
 
@@ -992,11 +1043,51 @@ actor SpeechEngine {
     }
 
     private func diarizer(_ setting: DiarizerSetting) async throws -> OfflineDiarizerManager {
-        if let d = diarizers[setting] { return d }
-        let d = OfflineDiarizerManager(config: setting.config)
+        let key = setting.diarizerKey
+        if let d = diarizers[key] { return d }
+        let d = OfflineDiarizerManager(config: key.config)
         try await d.prepareModels()      // loads from the on-disk cache after the first time
-        diarizers[setting] = d
+        diarizers[key] = d
         return d
+    }
+
+    // MARK: Speaker embeddings (0.9.2: WeSpeaker or CAM++ v2, SpeakerEmbedding.swift)
+
+    private var campPlus: CampPlusEmbedder?
+    /// Self-test A/B only: force a model for every voice vector (nil = the active model).
+    private var embeddingOverride: SpeakerEmbeddingModel?
+    func setEmbeddingOverride(_ m: SpeakerEmbeddingModel?) { embeddingOverride = m }
+    var embeddingModel: SpeakerEmbeddingModel { embeddingOverride ?? SpeakerEmbeddingModel.active }
+
+    /// CAM++ v2 (downloads ~30 MB from FluidInference/campplus-coreml the first time).
+    func campPlusEmbedder() async throws -> CampPlusEmbedder {
+        if let campPlus { return campPlus }
+        let e = try await CampPlusEmbedder.load()
+        campPlus = e
+        return e
+    }
+
+    /// Voice vectors for `spans` of `samples` with `model` (nil = the active model).
+    func vectors(samples: [Float], spans: [Range<Double>], model: SpeakerEmbeddingModel? = nil) async throws -> [[Float]] {
+        guard !spans.isEmpty else { return [] }
+        let m = model ?? embeddingModel
+        switch m {
+        case .wespeaker:
+            let d = try await diarizer(.auto)
+            return try await d.embedSpans(audioSource: ArrayAudioSampleSource(samples: samples), spans: spans)
+        case .campPlusV2:
+            let cp = try await campPlusEmbedder()
+            var out: [[Float]] = []
+            for s in spans {
+                let a = max(0, min(samples.count, Int(s.lowerBound * 16_000)))
+                let b = max(a, min(samples.count, Int(s.upperBound * 16_000)))
+                var clip = Array(samples[a..<b])
+                // Very short turns: pad to 0.5 s so the fbank front end has enough frames.
+                if clip.count < 8_000 { clip += [Float](repeating: 0, count: 8_000 - clip.count) }
+                out.append(try await cp.embed(audio: clip))
+            }
+            return out
+        }
     }
 
     /// Where the speech is (Silero VAD), as sample ranges. Used by voice enrollment's quality check.
@@ -1020,9 +1111,7 @@ actor SpeechEngine {
 
     /// Voice embeddings for arbitrary time spans (self-test: re-scoring turns against the library).
     func embedSpans(samples: [Float], spans: [Range<Double>]) async throws -> [[Float]] {
-        guard !spans.isEmpty else { return [] }
-        let d = try await diarizer(.auto)
-        return try await d.embedSpans(audioSource: ArrayAudioSampleSource(samples: samples), spans: spans)
+        try await vectors(samples: samples, spans: spans)
     }
 
     // MARK: - Pipeline
@@ -1063,7 +1152,7 @@ actor SpeechEngine {
         let result = try d.cluster(prepared)
         let segments = result.segments.sorted { $0.startTimeSeconds < $1.startTimeSeconds }
         let clusters = try await buildClusters(segments: segments, database: result.speakerDatabase,
-                                               samples: samples, diarizer: d)
+                                               samples: samples, model: setting.embedding ?? embeddingModel)
         return Diarized(segments: segments, clusters: clusters, seconds: Date().timeIntervalSince(t0))
     }
 
@@ -1220,10 +1309,9 @@ actor SpeechEngine {
     }
 
     private func buildClusters(segments: [TimedSpeakerSegment], database: [String: [Float]]?,
-                               samples: [Float], diarizer: OfflineDiarizerManager) async throws -> [SpeakerCluster] {
+                               samples: [Float], model: SpeakerEmbeddingModel) async throws -> [SpeakerCluster] {
         let keys = Array(Set(segments.map(\.speakerId))).sorted()
         let audioSeconds = Double(samples.count) / 16_000
-        let source = ArrayAudioSampleSource(samples: samples)
         var clusters: [SpeakerCluster] = []
         for key in keys {
             let mine = segments.filter { $0.speakerId == key }
@@ -1240,11 +1328,12 @@ actor SpeechEngine {
             turns = turns.filter { $0.upperBound > $0.lowerBound }
             var embeddings: [[Float]] = []
             if !turns.isEmpty {
-                embeddings = try await diarizer.embedSpans(audioSource: source, spans: turns)
+                embeddings = try await vectors(samples: samples, spans: turns, model: model)
                     .map(VoiceMath.normalize)
             }
+            // The diarizer's own speaker vector is WeSpeaker: only a fallback for that model.
             let centroid = embeddings.isEmpty
-                ? VoiceMath.normalize(database?[key] ?? [])
+                ? (model == .wespeaker ? VoiceMath.normalize(database?[key] ?? []) : [])
                 : VoiceMath.mean(embeddings)
             clusters.append(SpeakerCluster(key: key, talkSeconds: talk, centroid: centroid,
                                            spanEmbeddings: embeddings))

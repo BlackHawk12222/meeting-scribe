@@ -8,7 +8,7 @@ options:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    exactVersion: 0.18.3
+    exactVersion: 0.18.7
   # voice-test: optional Whisper dictation engines (Argmax WhisperKit, MIT). Only Engine/WhisperEngine.swift uses it.
   WhisperKit:
     url: https://github.com/argmaxinc/WhisperKit.git
