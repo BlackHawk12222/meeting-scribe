@@ -7,6 +7,33 @@ Three places numbers come from:
   Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
 - **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
+
+## 0.9.2 model updates (GitHub Actions macOS runner = virtual Mac, no Neural Engine; run 49039615853)
+
+All numbers below are runner numbers from one run of the targeted self-test (SelfTest092), not a real Mac.
+
+- **FluidAudio 0.18.3 → 0.18.7**: dictation accuracy guard (Parakeet v2, 40 LibriSpeech test-clean clips, 753 words,
+  real speech) **1.73 % WER = baseline 1.73 %** (13 edits). Kept.
+- **Speaker vectors, WeSpeaker vs CAM++ v2** (AMI ES2004a, first 300 s, real meeting; diarized once, then each model):
+
+  | | WeSpeaker | CAM++ v2 |
+  |---|---|---|
+  | DER, diarizer turns (same for both: FluidAudio's VBx clusters on WeSpeaker) | 19.23 % | 19.23 % |
+  | DER after words-first (assigns missed speech by voice) | 18.46 % | 17.80 % |
+  | …confusion (seconds) | 4.53 | 3.50 |
+  | Same crowd noise at 5 dB SNR, DER after words-first | 60.31 % | 60.31 % |
+  | Mean cosine same / different speaker (10 clean reference turns) | 0.70 / 0.01 | 0.77 / 0.29 |
+  | ms per turn (first CAM++ call includes its load) | 29 | 671 (37 in noise pass) |
+
+  Decision: **WeSpeaker stays the default.** CAM++ is 0.66 points lower on the clean clip (about 1 s less confusion) but
+  equal under noise, it is one 300 s clip, and its different-speaker cosines (~0.29) sit much closer to the naming
+  thresholds (0.40 / 0.55, tuned on WeSpeaker), so switching would need re-tuned thresholds and rebuilt voiceprints.
+  CAM++ v2 stays as a hidden option (`speakerEmbeddingModel = campplus-v2`), not used unless turned on.
+- **Decode-time "Boost my words" for Parakeet v3** (no CTC model; uncommon terms only): LibriSpeech WER 2.39 % with and
+  without (753 words, real speech), default-term hits 4/6 with and without, 0 terms inserted into "false friend"
+  sentences either way (term sentences are synthetic `say` voices). As good, no measured gain; kept on for v3-family
+  models only (v2, the default, ignores it).
+
 ## P. Scribe 0.8.2 dictation starts listening on press — 2026-12-02
 
 [Targeted run 46994252711](https://github.com/BlackHawk12222/meeting-scribe/actions/runs/46994252711)
