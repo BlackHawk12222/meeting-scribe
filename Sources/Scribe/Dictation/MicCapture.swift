@@ -168,6 +168,8 @@ final class MicCapture: @unchecked Sendable {
     private var attempt = 0
     private var configRebuilds = 0
     private var graphGeneration = 0
+    /// Each scheduled watchdog check carries this; a newer schedule (after a rebuild) cancels older checks.
+    private var watchdogGen = 0
     // A prepared graph can itself emit a configuration change. Warm once per idle period.
     private var idleConfigWarmUsed = false
 
@@ -449,7 +451,12 @@ final class MicCapture: @unchecked Sendable {
 
     private func scheduleWatchdog(after s: Double) {
         lock.lock(); let myTake = take; lock.unlock()
-        queue.asyncAfter(deadline: .now() + s) { [weak self] in self?.watchdog(myTake) }
+        watchdogGen += 1
+        let g = watchdogGen
+        queue.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self, g == self.watchdogGen else { return }   // superseded by a later rebuild's check
+            self.watchdog(myTake)
+        }
     }
 
     private func watchdog(_ myTake: Int) {
@@ -525,7 +532,7 @@ final class MicCapture: @unchecked Sendable {
                 let at = pressed.map { Self.ms(Date().timeIntervalSince($0)) } ?? "?"
                 Self.log("TIMING \(name) take \(myTake): configuration change at \(at) after press → rebuilding the tap")
                 restart(p, why: "configuration change")
-                scheduleWatchdog(after: MicWatchdog.firstCheck)
+                scheduleWatchdog(after: MicWatchdog.recheck)
             } else {
                 // Lingering: just let the mic go; the next press builds fresh.
                 lingerGen += 1
@@ -563,7 +570,7 @@ final class MicCapture: @unchecked Sendable {
             guard gone else { return }
             Self.log("TIMING \(name) take \(myTake): \(built.label) went away mid-take → switching to \(p.label)")
             restart(p, why: "device gone")
-            scheduleWatchdog(after: MicWatchdog.firstCheck)
+            scheduleWatchdog(after: MicWatchdog.recheck)
         } else {
             if engineWanted {                           // lingering
                 lingerGen += 1
