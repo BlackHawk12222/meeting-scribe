@@ -9,6 +9,10 @@ enum MeetingMicVoiceMap {
             guard let p = await confidentSpeaker(samples, people: people) else { continue }
             candidates.append((route.id, p.0, p.1))
         }
+        return uniqueLabels(candidates)
+    }
+
+    static func uniqueLabels(_ candidates: [(String, Person, Float)]) -> [String: String] {
         var result: [String: String] = [:], used = Set<UUID>()
         for (id, person, _) in candidates.sorted(by: { $0.2 > $1.2 }) where !used.contains(person.id) {
             used.insert(person.id)

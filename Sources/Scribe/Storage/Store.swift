@@ -429,9 +429,11 @@ final class Store: ObservableObject {
                         while lineIndex < roomLines.count && roomLines[lineIndex].end < mid { lineIndex += 1 }
                         let cluster = lineIndex < roomLines.count && roomLines[lineIndex].start <= mid
                             ? roomLines[lineIndex].speakerKey : "unknown"
-                        if let known = labels[cluster],
-                           let named = tracks.first(where: { !isRoom($0) && $0.speakerName == known }),
-                           !(named.gaps ?? []).contains(where: { $0.contains(mid) }) { continue }
+                        let known = labels[cluster]
+                        let named = tracks.first { candidate in !isRoom(candidate) && candidate.speakerName == known }
+                        if !MeetingMicRoomCoverage.keepsWord(at: mid, assignedTrackGaps: named.map { $0.gaps ?? [] }) {
+                            continue
+                        }
                         let key = "room:\(n + 1):\(cluster)"
                         names[key] = labels[cluster] ?? "Room speaker"
                         entries.append(.init(word: word, candidate: .init(start: word.start, end: word.end,
@@ -449,10 +451,14 @@ final class Store: ObservableObject {
                     }
                 }
             }
-            let kept = MeetingMicWords.keep(entries.map(\.candidate))
-            let chronological = kept.map { entries[$0] }.sorted {
-                $0.word.start == $1.word.start ? $0.speaker < $1.speaker : $0.word.start < $1.word.start
+            func comesBefore(_ left: CapturedWord, _ right: CapturedWord) -> Bool {
+                if left.word.start != right.word.start { return left.word.start < right.word.start }
+                return left.speaker < right.speaker
             }
+            let candidates: [MeetingMicWords.Candidate] = entries.map { (entry: CapturedWord) in entry.candidate }
+            let kept: Set<Int> = MeetingMicWords.keep(candidates)
+            var chronological: [CapturedWord] = kept.sorted().map { (index: Int) in entries[index] }
+            chronological.sort(by: comesBefore)
             var lines: [Utterance] = []
             var offset = 0
             while offset < chronological.count {
@@ -461,18 +467,21 @@ final class Store: ObservableObject {
                 while end < chronological.count, chronological[end].speaker == first.speaker,
                       chronological[end].word.start - chronological[end - 1].word.end < 0.8,
                       chronological[end].word.end - first.word.start < 18 { end += 1 }
-                lines += SpeechEngine.utterances(words: chronological[offset..<end].map(\.word), segments: []).map {
-                    Utterance(start: $0.start, end: $0.end, speakerKey: first.speaker, text: $0.text,
-                              fromRoomMic: first.candidate.fromRoom ? true : nil)
+                let groupWords: [Word] = chronological[offset..<end].map { (entry: CapturedWord) in entry.word }
+                let groupedLines: [Utterance] = SpeechEngine.utterances(words: groupWords, segments: [])
+                for line in groupedLines {
+                    lines.append(Utterance(start: line.start, end: line.end, speakerKey: first.speaker,
+                                           text: line.text, fromRoomMic: first.candidate.fromRoom ? true : nil))
                 }
                 offset = end
             }
-            for (key, grouped) in Dictionary(grouping: lines, by: \.speakerKey) {
-                clusters.append(.init(key: key, talkSeconds: grouped.reduce(0) { $0 + $1.end - $1.start },
-                                      centroid: [], spanEmbeddings: []))
+            let speakerLines: [String: [Utterance]] = Dictionary(grouping: lines, by: { (line: Utterance) in line.speakerKey })
+            for (key, grouped) in speakerLines {
+                let seconds: Double = grouped.reduce(0.0) { total, line in total + max(0, line.end - line.start) }
+                clusters.append(SpeakerCluster(key: key, talkSeconds: seconds, centroid: [], spanEmbeddings: []))
             }
             guard let j = index(of: id) else { return }
-            meetings[j].words = chronological.map(\.word)
+            meetings[j].words = chronological.map { (entry: CapturedWord) in entry.word }
             meetings[j].utterances = lines
             meetings[j].clusters = clusters
             meetings[j].microphoneSpeakerNames = names

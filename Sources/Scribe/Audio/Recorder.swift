@@ -38,12 +38,11 @@ final class Recorder: ObservableObject {
     @Published private(set) var problem: AudioProblem?
     @Published private(set) var micRestoration: String?
     @Published private(set) var micMappingNotice: String?
-    private var micNames: [String: String] = [:]
-    private var previousMicNames: [String: String] = [:]
+    private var micLabels = MeetingMicLabels()
     private var mappingTask: Task<Void, Never>?
 
     func undoMicMapping() {
-        micNames = previousMicNames
+        micLabels.undo()
         micMappingNotice = nil
     }
 
@@ -126,8 +125,7 @@ final class Recorder: ObservableObject {
         guard !isRecording, !isFinishing else { throw AssignedMicError.alreadyRunning }
         micRestoration = nil
         micMappingNotice = nil
-        micNames = [:]
-        previousMicNames = [:]
+        micLabels = MeetingMicLabels()
         mappingTask?.cancel()
         mappingTask = nil
         finishedAssignedTracks = []
@@ -181,10 +179,10 @@ final class Recorder: ObservableObject {
                     let opening = capture.openingTracks()
                     let mapped = await MeetingMicVoiceMap.resolve(opening, people: voicePeople)
                     guard !Task.isCancelled, self.assignedCapture === capture else { return }
-                    self.previousMicNames = Dictionary(uniqueKeysWithValues: opening.map {
+                    let original = Dictionary(uniqueKeysWithValues: opening.map {
                         ($0.0.id, $0.0.speakerName)
                     })
-                    self.micNames = mapped
+                    self.micLabels.apply(original: original, matches: mapped)
                     let changes = opening.compactMap { route, _ -> String? in
                         guard let name = mapped[route.id], name != route.speakerName else { return nil }
                         return "\(route.speakerName) → \(name)"
@@ -465,7 +463,7 @@ final class Recorder: ObservableObject {
                 var track = original
                 if track.assignment.suggestedRole == true && track.assignment.isRoomBackup != true {
                     unknown += 1
-                    track.assignment.speakerName = micNames[track.assignment.id] ?? "Speaker \(unknown)"
+                    track.assignment.speakerName = micLabels.current[track.assignment.id] ?? "Speaker \(unknown)"
                 }
                 return track
             }

@@ -111,16 +111,20 @@ struct MeetingMicSetup: View {
                             .foregroundStyle(Night.warn).font(.nightMeta)
                     }
                     if let device, device.isBluetooth {
-                        Text("Using these as a mic lowers their sound quality.")
+                        Text("Using these as a mic lowers their sound quality. Use them for listening and the Mac mic for recording?")
                             .font(.nightMeta).foregroundStyle(Night.warn)
-                        Button("Keep earbuds for listening; use room mic") {
-                            let id = assignment.id
-                            assignments.removeAll { $0.id == id }
-                            if let room = devices.first(where: \.isBuiltIn),
-                               !assignments.contains(where: { $0.deviceUID == room.uid && $0.channel == 0 }) {
-                                assignments.append(.init(deviceUID: room.uid, channel: 0, speakerName: "", isRoomBackup: true))
-                            }
-                        }.disabled(unavailable || previewing)
+                        if let room = devices.first(where: { $0.isBuiltIn && counts[$0.uid, default: 0] > 0 }) {
+                            Button("Use Mac mic; keep earbuds for listening") {
+                                let uid = device.uid
+                                assignments.removeAll { $0.deviceUID == uid }
+                                if !assignments.contains(where: { $0.deviceUID == room.uid && $0.channel == 0 }) {
+                                    assignments.append(.init(deviceUID: room.uid, channel: 0, speakerName: "", isRoomBackup: true))
+                                }
+                            }.disabled(unavailable || previewing)
+                        } else {
+                            Text("No built-in mic is available. You can choose another connected input.")
+                                .font(.nightMeta).foregroundStyle(Night.text2)
+                        }
                     }
                     if let peak = meters[assignment.id] {
                         ProgressView(value: Double(peak)).accessibilityLabel("Microphone level")

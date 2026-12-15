@@ -82,3 +82,24 @@ enum MeetingMicWords {
         return kept
     }
 }
+
+enum MeetingMicRoomCoverage {
+    /// Nil means no usable dedicated track: retain the room word.
+    /// An empty array means the named dedicated track is continuous.
+    static func keepsWord(at time: Double, assignedTrackGaps: [MeetingMicGap]?) -> Bool {
+        guard let assignedTrackGaps else { return true }
+        return assignedTrackGaps.contains { $0.contains(time) }
+    }
+}
+
+struct MeetingMicLabels {
+    private(set) var current: [String: String] = [:]
+    private var beforeUpdate: [String: String] = [:]
+
+    mutating func apply(original: [String: String], matches: [String: String]) {
+        beforeUpdate = original
+        current = matches
+    }
+
+    mutating func undo() { current = beforeUpdate }
+}
