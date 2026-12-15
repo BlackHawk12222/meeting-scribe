@@ -71,7 +71,9 @@ final class AssignedMicCapture {
         guard self.directory == nil else { throw AssignedMicError.alreadyRunning }
         guard !assignments.isEmpty, Set(assignments.map(\.id)).count == assignments.count,
               assignments.allSatisfy({ $0.channel >= 0 }) else { throw AssignedMicError.invalidSelection }
-        guard !assignments.contains(where: \.voiceIsolation) else { throw AssignedMicError.voiceIsolationUnsupported }
+        if !allowMissing, assignments.contains(where: \.voiceIsolation) {
+            throw AssignedMicError.voiceIsolationUnsupported
+        }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.directory = directory
@@ -84,6 +86,8 @@ final class AssignedMicCapture {
         let devices = MicDevices.inputs()
         var planned = assignments.map { route in
             var route = route
+            // A stale per-route isolation preference must not abort the meeting.
+            route.voiceIsolation = false
             if route.speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 route.isRoomBackup = true
             }
