@@ -36,7 +36,8 @@ enum Dictation {
     /// isn't loaded yet falls back to Parakeet for this dictation instead of making you wait.
     static func run(samples: [Float], useAI: Bool, removeFillers: Bool, live: Bool = false,
                     session: UUID? = nil, asrOverride: AsrManager? = nil,
-                    engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil) async throws -> Result {
+                    engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil,
+                    crowdFocus: Bool = false) async throws -> Result {
         let chosen = engine ?? DictationEngine.current
         var external: (@Sendable ([Float]) async throws -> String)? = nil
         var useWhisper = false
@@ -47,7 +48,8 @@ enum Dictation {
             external = { audio in try await WhisperEngine.shared.transcribe(audio, engine: chosen) }
         }
         let t = try await SpeechEngine.shared.dictate(samples: samples, live: live, session: session,
-                                                      asrOverride: asrOverride, external: external, enrolledVoice: enrolledVoice)
+                                                      asrOverride: asrOverride, external: external,
+                                                      enrolledVoice: enrolledVoice, crowdFocus: crowdFocus)
         let t0 = Date()
         // 0.7.6: learned fix-ups + "Boost my words" first, then the rules (fillers, false starts,
         // numbers, capitals) and your vocabulary list. All < 20 ms.
@@ -121,6 +123,7 @@ final class DictationController: ObservableObject {
     /// an old recording's text can never be inserted for a new one.
     private var session = UUID()
     private var sessionEnrolledVoice: [[Float]]?
+    private var sessionCrowdFocus = false
     private weak var store: Store?
     private weak var recorder: Recorder?
     private var startedAt: Date?
@@ -320,6 +323,7 @@ final class DictationController: ObservableObject {
         // 0.9.1.0: Only my voice is part of Pro.
         sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice && ProModel.shared.isPro,
                                                                person: store?.myPerson)
+        sessionCrowdFocus = CrowdFocus.enabled
         let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
         let rewarm = !DictationEngine.current.isWhisper
         liveConsumer = Task.detached(priority: .userInitiated) {
@@ -379,6 +383,7 @@ final class DictationController: ObservableObject {
         let released = Date()
         let mySession = session
         let enrolledVoice = sessionEnrolledVoice
+        let crowdFocus = sessionCrowdFocus
         sessionEnrolledVoice = nil
         Task {
             // Keep listening 150 ms after you let go, so the last sound isn't cut off.
@@ -417,7 +422,8 @@ final class DictationController: ObservableObject {
                 let style = DictationStyle.current
                 let r = try await Dictation.run(samples: samples, useAI: style.useAI,
                                                 removeFillers: style.removeFillers, live: true,
-                                                session: mySession, enrolledVoice: enrolledVoice)
+                                                session: mySession, enrolledVoice: enrolledVoice,
+                                                crowdFocus: crowdFocus)
                 guard mySession == session else { return }      // a newer recording started: drop this one
                 let finalText = style.finish(cleaned: r.text, raw: r.heard)
                 guard !finalText.isEmpty else {

@@ -244,6 +244,7 @@ struct DictationSettingsTab: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var pro = ProModel.shared
     @AppStorage(DictationSettings.onlyMyVoiceKey) private var onlyMyVoice = false
+    @AppStorage(CrowdFocus.key) private var crowdFocus = false
     @EnvironmentObject var dictation: DictationController
     @AppStorage("holdKey") private var holdKey = HoldKey.rightOption.rawValue
     @AppStorage("dictationMode") private var mode = DictationMode.both.rawValue
@@ -292,6 +293,10 @@ struct DictationSettingsTab: View {
                     NightPicker(selection: $micDevice, options: micOptions)
                 }
                 .onAppear { mics = MicDevices.inputs() }
+                NightDivider()
+                ToggleRow(title: "Crowd Focus (preview)",
+                          detail: "Reduce steady noise on this Mac without changing macOS Mic Mode. With Only my voice enabled, keep uncertain speech instead of cutting it.",
+                          isOn: $crowdFocus)
                 NightDivider()
                 // 0.9.1.0: Only my voice is part of Pro.
                 if pro.isPro {

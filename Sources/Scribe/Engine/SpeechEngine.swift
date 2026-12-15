@@ -598,8 +598,10 @@ actor SpeechEngine {
     func dictate(samples rawSamples: [Float], live requestedLive: Bool = false, session: UUID? = nil,
                  asrOverride: AsrManager? = nil,
                  external: (@Sendable ([Float]) async throws -> String)? = nil,
-                 enrolledVoice: [[Float]]? = nil) async throws -> DictationTranscript {
-        var samples = rawSamples        // Tachys may end it 0.4 s after the last voice (below)
+                 enrolledVoice: [[Float]]? = nil, crowdFocus: Bool = false) async throws -> DictationTranscript {
+        let prepared = crowdFocus ? CrowdFocus.reduceSteadyNoise(rawSamples) :
+            CrowdFocus.Output(samples: rawSamples, changed: false)
+        var samples = prepared.samples  // Tachys may end it 0.4 s after the last voice (below).
         let resolvedAsr = asrOverride ?? dictationAsr
         guard external != nil || resolvedAsr != nil else { throw EngineError.notReady }
         dictationsRunning += 1
@@ -610,7 +612,9 @@ actor SpeechEngine {
             lastDictationActivity = Date()
         }
         // Live state from a different recording must never be used for this one.
-        let live = requestedLive && (session == nil || session == liveSession)
+        // Live VAD/speculation ran on the original signal. Do not apply its cached
+        // confidence scores to the newly filtered signal or mix the two transcripts.
+        let live = !prepared.changed && requestedLive && (session == nil || session == liveSession)
         let audioSeconds = Double(samples.count) / 16_000
         let signpost = Perf.signposter.beginInterval("dictate")
         defer { Perf.signposter.endInterval("dictate", signpost) }
@@ -679,8 +683,9 @@ actor SpeechEngine {
         if let enrolledVoice, !parts.isEmpty {
             liveVadCancel()
             liveCleared = true
-            parts = await DictationVoiceFilter.filter(parts, samples: samples, enrolled: enrolledVoice) { audio, spans in
-                try await self.embedSpans(samples: audio, spans: spans)
+            parts = await DictationVoiceFilter.filter(parts, samples: samples, enrolled: enrolledVoice,
+                                                      crowdFocus: crowdFocus) { _, spans in
+                try await self.embedSpans(samples: rawSamples, spans: spans)
             }
             vadMode += " + enrolled voice"
             if parts.isEmpty {
@@ -688,6 +693,7 @@ actor SpeechEngine {
                                            vadSeconds: Date().timeIntervalSince(t0), asrSeconds: 0, vadMode: vadMode)
             }
         }
+        if prepared.changed { vadMode += " + steady noise reduced" }
         let speechSamples = parts.reduce(0) { $0 + $1.audio.count }
 
         // Long dictation (> 25 s of speech) with sentences already transcribed while talking:

@@ -108,6 +108,10 @@ enum SelfTest072 {
         out["v093"] = a093.0
         failures += a093.1
         SelfTest.mark("v093 done")
+        let crowd = await SelfTestCrowdFocus.run()
+        out["crowd_focus"] = crowd.0
+        failures += crowd.1
+        SelfTest.mark("crowd focus done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }
