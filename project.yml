@@ -61,6 +61,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Where updates come from: this (public) repo's releases.
         ScribeReleasesURL: https://api.github.com/repos/BlackHawk12222/meeting-scribe/releases/latest
+        # Beta candidate only. Remove this key for the general-availability build.
+        ScribeBetaIteration: 1
         ATSApplicationFontsPath: Fonts
         CFBundleIconName: AppIcon
         CFBundleIconFile: AppIcon

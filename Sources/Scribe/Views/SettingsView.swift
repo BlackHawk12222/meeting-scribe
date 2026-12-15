@@ -1090,7 +1090,12 @@ struct UpdateSection: View {
                       detail: "Checks when Scribe opens and every 6 hours, downloads in the background, and installs when you restart or quit. Never during a recording.",
                       isOn: $updater.autoCheck)
             NightDivider()
-            SettingRow(title: "This is Scribe \(Updater.currentVersion)") {
+            ToggleRow(title: "Include public betas",
+                      detail: "Also check for preview builds. Use Download and Restart to install a beta; stable updates stay unchanged.",
+                      isOn: $updater.includeBetas)
+                .disabled(!updater.mayChangeChannel)
+            NightDivider()
+            SettingRow(title: "This is Scribe \(Updater.displayVersion)") {
                 Button("Check for Updates…") { updater.check(userInitiated: true) }
                     .buttonStyle(NightButtonStyle(kind: .secondary, height: 32))
                     .disabled(updater.phase == .checking || updater.phase == .installing)

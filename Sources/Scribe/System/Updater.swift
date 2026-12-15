@@ -58,6 +58,8 @@ final class Updater: ObservableObject {
         var zipBytes: Int64
         var zipSHA256: String?          // from Scribe.zip.sha256 (or GitHub's asset digest)
         var modelChanges: [String]      // human-readable lines ("Speech model · English — 12 MB")
+        var beta: Int? = nil
+        var displayVersion: String { beta.map { "\(version) Beta \($0)" } ?? version }
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -88,6 +90,25 @@ final class Updater: ObservableObject {
 
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    static var currentBeta: Int? {
+        Bundle.main.object(forInfoDictionaryKey: "ScribeBetaIteration") as? Int
+    }
+    static var displayVersion: String {
+        currentBeta.map { "\(currentVersion) Beta \($0)" } ?? currentVersion
+    }
+    @Published var includeBetas = UserDefaults.standard.bool(forKey: "scribeIncludePublicBetas") {
+        didSet {
+            UserDefaults.standard.set(includeBetas, forKey: "scribeIncludePublicBetas")
+            if case .available = phase { phase = .idle }
+        }
+    }
+    var mayChangeChannel: Bool {
+        switch phase {
+        case .checking, .downloading, .installing, .ready, .needsMove: return false
+        default: return true
+        }
     }
 
     /// Settings › General › "Update automatically" (default on): check at launch and every 6 h,
@@ -124,16 +145,20 @@ final class Updater: ObservableObject {
         default: break
         }
         phase = .checking
+        let wantsBetas = includeBetas
         Task {
             do {
-                let r = try await fetchLatest()
+                let r = try await fetchLatest(includeBetas: wantsBetas)
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
-                if Self.isNewer(r.version, than: Self.currentVersion) {
+                let newer = r.beta != nil || Self.currentBeta != nil
+                    ? UpdateChannel.isNewer(tag: r.tag, beta: r.beta, installed: Self.currentVersion, installedBeta: Self.currentBeta)
+                    : Self.isNewer(r.version, than: Self.currentVersion)
+                if newer {
                     phase = .available(r)
                     let failedBefore = UserDefaults.standard.string(forKey: Self.failedVersionKey) == r.version
-                    if autoCheck && !userInitiated && !failedBefore { download(r, thenRestart: false) }
+                    if r.beta == nil && autoCheck && !userInitiated && !failedBefore { download(r, thenRestart: false) }
                 } else {
-                    phase = .upToDate(Self.currentVersion)
+                    phase = .upToDate(Self.displayVersion)
                 }
             } catch {
                 phase = userInitiated ? .failed(error.localizedDescription) : .idle
@@ -141,8 +166,9 @@ final class Updater: ObservableObject {
         }
     }
 
-    private func fetchLatest() async throws -> Release {
-        var req = URLRequest(url: feedURL)
+    private func fetchLatest(includeBetas: Bool) async throws -> Release {
+        let betaFeed = URL(string: "https://api.github.com/repos/BlackHawk12222/meeting-scribe/releases?per_page=30")!
+        var req = URLRequest(url: includeBetas ? betaFeed : feedURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Scribe/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -152,28 +178,63 @@ final class Updater: ObservableObject {
         }
         guard code == 200 else { throw UpdateError.message("Update server answered \(code).") }
         struct GHAsset: Decodable { var name: String; var browser_download_url: URL; var size: Int64; var digest: String? }
-        struct GHRelease: Decodable { var tag_name: String; var body: String?; var assets: [GHAsset] }
-        let gh = try JSONDecoder().decode(GHRelease.self, from: data)
-        guard let zip = gh.assets.first(where: { $0.name == "Scribe.zip" }) else {
+        struct GHRelease: Decodable {
+            var tag_name: String
+            var body: String?
+            var assets: [GHAsset]
+            var draft: Bool?
+            var prerelease: Bool?
+        }
+        let gh: GHRelease
+        var beta: Int?
+        if includeBetas {
+            let list = try JSONDecoder().decode([GHRelease].self, from: data)
+            let ranked = list.compactMap { item -> (GHRelease, UpdateChannel.Tag)? in
+                guard item.draft == false, let isPreview = item.prerelease,
+                      let tag = UpdateChannel.Tag(item.tag_name, prerelease: isPreview),
+                      item.assets.contains(where: { $0.name == "Scribe.zip" &&
+                          UpdateChannel.assetIsAllowed(url: $0.browser_download_url, tag: item.tag_name, name: $0.name) })
+                else { return nil }
+                return (item, tag)
+            }
+            guard let selected = ranked.max(by: { $0.1 < $1.1 }) else {
+                return try await fetchLatest(includeBetas: false)
+            }
+            gh = selected.0
+            beta = selected.1.beta
+        } else {
+            gh = try JSONDecoder().decode(GHRelease.self, from: data)
+        }
+        func asset(_ name: String) -> GHAsset? {
+            gh.assets.first { item in item.name == name && (!includeBetas ||
+                UpdateChannel.assetIsAllowed(url: item.browser_download_url, tag: gh.tag_name, name: name)) }
+        }
+        guard let zip = asset("Scribe.zip") else {
             throw UpdateError.message("The newest release has no Scribe.zip.")
         }
         // Expected hash: the release's Scribe.zip.sha256 file, else GitHub's own asset digest.
         var sha: String?
-        if let f = gh.assets.first(where: { $0.name == "Scribe.zip.sha256" }),
+        if let f = asset("Scribe.zip.sha256"),
            let (d, _) = try? await URLSession.shared.data(from: f.browser_download_url),
            let line = String(data: d, encoding: .utf8) {
             sha = line.split(whereSeparator: { $0 == " " || $0 == "\n" }).first.map { String($0).lowercased() }
         }
         if sha == nil, let dg = zip.digest, dg.hasPrefix("sha256:") { sha = String(dg.dropFirst(7)).lowercased() }
+        if beta != nil {
+            guard let hash = sha, hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+                throw UpdateError.message("The beta does not have a valid SHA-256 checksum.")
+            }
+        }
         var changes: [String] = []
-        if let comp = gh.assets.first(where: { $0.name == "components.json" }),
+        if let comp = asset("components.json"),
            let fetched = try? await URLSession.shared.data(from: comp.browser_download_url),
            let manifest = try? JSONDecoder().decode(ModelManifest.self, from: fetched.0) {
             changes = ModelStore.shared.changes(in: manifest).map { "\($0.0.title) — \(ModelStore.mb($0.1))" }
         }
-        let version = gh.tag_name.hasPrefix("v") ? String(gh.tag_name.dropFirst()) : gh.tag_name
+        let version = UpdateChannel.Tag(gh.tag_name, prerelease: beta != nil)?.version
+            ?? (gh.tag_name.hasPrefix("v") ? String(gh.tag_name.dropFirst()) : gh.tag_name)
         return Release(version: version, tag: gh.tag_name, notes: gh.body ?? "", zipURL: zip.browser_download_url,
-                       zipBytes: zip.size, zipSHA256: sha, modelChanges: changes)
+                       zipBytes: zip.size, zipSHA256: sha, modelChanges: changes, beta: beta)
     }
 
     /// "0.3.12" > "0.3.9" (number by number, not alphabetically).
@@ -218,6 +279,11 @@ final class Updater: ObservableObject {
                 Self.log("staged \(r.version): signature \(same ? "same as this build (permissions carry over)" : "DIFFERENT (macOS will ask for permissions again)"); new => \(newID.designatedRequirement ?? "none"); running => \(curID.designatedRequirement ?? "none")")
                 AppLog.log("update \(r.version) staged; same signature: \(same)")
                 let plist = NSDictionary(contentsOf: newApp.appendingPathComponent("Contents/Info.plist"))
+                if let beta = r.beta {
+                    guard includeBetas, same, plist?["ScribeBetaIteration"] as? Int == beta else {
+                        throw UpdateError.message("Beta channel or signing identity did not match. Nothing was installed.")
+                    }
+                }
                 let newVersion = plist?["CFBundleShortVersionString"] as? String ?? "?"
                 guard newVersion == r.version else { throw UpdateError.message("Version mismatch (\(newVersion) vs \(r.version)).") }
                 stagedApp = newApp

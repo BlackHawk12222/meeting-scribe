@@ -1,0 +1,90 @@
+# Only create this publish ref at the already-tested candidate SHA after approval.
+name: Publish Scribe public beta
+on:
+  push:
+    branches: [release-tools/v093-beta-publish]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: scribe-v093-beta-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'BlackHawk12222/meeting-scribe' && github.ref == 'refs/heads/release-tools/v093-beta-publish'
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      SOURCE_SHA: ${{ github.sha }}
+      VERSION: '0.9.3.0'
+      TAG: v0.9.3.0-beta.1
+      CERT_LEAF: 83ca46da35633ee4054e80227ecc53eb7abb7333
+      STABLE_SHA: 1c832822f1945b53ce50e2c04f42429a3242e6a5
+    steps:
+      - name: Locate the passing targeted build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)" == v0.9.2.0 ]]
+          [[ "$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$STABLE_SHA" ]]
+          if gh release view "$TAG" -R "$REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Beta release or draft already exists; no automatic overwrite."
+            exit 1
+          fi
+          runs=$(gh api -X GET "repos/$REPOSITORY/actions/workflows/build.yml/runs" \
+            -f head_sha="$SOURCE_SHA" -f branch="release-candidate/v093-public-beta" -f status=success -f per_page=10)
+          RUN=$(jq -r --arg sha "$SOURCE_SHA" --arg repo "$REPOSITORY" \
+            '[.workflow_runs[] | select(.head_sha == $sha and .head_repository.full_name == $repo and .event == "workflow_dispatch")][0].id // empty' <<<"$runs")
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          jobs=$(gh api "repos/$REPOSITORY/actions/runs/$RUN/jobs?filter=latest")
+          jq -e '[.jobs[] | .steps[] | select(.name | startswith("Self-test (dictation")) | .conclusion] == ["success"]' <<<"$jobs" >/dev/null
+          jq -e '[.jobs[] | .steps[] | select(.name == "Publish release") | .conclusion] == ["skipped"]' <<<"$jobs" >/dev/null
+          echo "RUN=$RUN" >> "$GITHUB_ENV"
+      - name: Verify artifact and signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$RUN" -R "$REPOSITORY" -n Scribe -D dist
+          cd dist
+          jq -e --arg sha "$SOURCE_SHA" --arg version "$VERSION" --arg run "$RUN" \
+            '.commit == $sha and .version == $version and .bundle_version == $version and
+             .selftest_suite == "targeted" and (.run_id | tostring) == $run' release-manifest.json >/dev/null
+          shasum -a 256 -c Scribe.zip.sha256
+          shasum -a 256 -c SHA256SUMS.txt
+          ditto -x -k Scribe.zip unpacked
+          APP=unpacked/Scribe.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          DR=$(codesign -d -r - "$APP" 2>&1 | grep -o 'designated => .*')
+          WANT="designated => identifier \"com.blackhawk12222.Scribe\" and certificate leaf = H\"$CERT_LEAF\""
+          [[ "$DR" == "$WANT" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" == "$VERSION" ]]
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :ScribeBetaIteration' "$APP/Contents/Info.plist")" == 1 ]]
+          gh release download v0.9.2.0 -R "$REPOSITORY" --pattern Scribe.zip --dir stable
+          ditto -x -k stable/Scribe.zip stable/unpacked
+          OLD=$(codesign -d -r - stable/unpacked/Scribe.app 2>&1 | grep -o 'designated => .*')
+          [[ "$OLD" == "$DR" ]]
+          echo "SIGNED with the stable self-signed certificate"
+          echo "DR_MATCH yes"
+      - name: Publish prerelease, never mark latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)" == v0.9.2.0 ]]
+          [[ "$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$STABLE_SHA" ]]
+          cat > beta-notes.md <<'NOTES'
+          Public macOS beta of meeting mic recovery and optional Crowd Focus for dictation.
+
+          Starting from stable? Download the signed Scribe.dmg once. In the new app, Settings → General → Updates → Include public betas enables future in-app beta updates. Stable users are not offered previews.
+
+          Crowd Focus reduces some steady noise; it does not separate overlapping voices reliably. Physical LARK and Shokz behavior still needs testing.
+
+          To roll back now, back up local recordings, turn off beta updates, then reinstall the stable v0.9.2.0.
+          NOTES
+          gh release create "$TAG" dist/Scribe.dmg dist/Scribe.zip dist/Scribe.zip.sha256 dist/SHA256SUMS.txt dist/components.json \
+            -R "$REPOSITORY" --target "$SOURCE_SHA" --draft --prerelease --latest=false --title "Scribe 0.9.3.0 Beta 1" --notes-file beta-notes.md
+          gh release edit "$TAG" -R "$REPOSITORY" --draft=false --prerelease --latest=false
+          gh api "repos/$REPOSITORY/releases/tags/$TAG" --jq '{tag_name, prerelease, draft, html_url, assets: [.assets[].name]}'
+          [[ "$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name)" == v0.9.2.0 ]]
+          [[ "$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$STABLE_SHA" ]]

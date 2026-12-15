@@ -112,6 +112,10 @@ enum SelfTest072 {
         out["crowd_focus"] = crowd.0
         failures += crowd.1
         SelfTest.mark("crowd focus done")
+        let betaChecks = SelfTestBetaChannel.run()
+        out["beta_channel"] = betaChecks.0
+        failures += betaChecks.1
+        SelfTest.mark("beta channel done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }
