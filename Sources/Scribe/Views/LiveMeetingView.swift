@@ -43,6 +43,16 @@ struct LiveMeetingView: View {
                 ConsentNoticeView(reminder: model.consent)
                 // 0.7.5: a source that isn't delivering sound, with the Settings page that fixes it.
                 if let p = audioProblem { AudioProblemBanner(problem: p) }
+                if preview == nil, let status = recorder.micRestoration {
+                    Text(status).font(.nightMeta).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if preview == nil, let mapping = recorder.micMappingNotice {
+                    HStack {
+                        Text(mapping).font(.nightMeta)
+                        Spacer()
+                        Button("Undo") { recorder.undoMicMapping() }
+                    }
+                }
                 meterCard
                 HStack(alignment: .top, spacing: Night.cardGap) {
                     Group {

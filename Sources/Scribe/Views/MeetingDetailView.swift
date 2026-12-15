@@ -790,6 +790,9 @@ struct MeetingDetailView: View {
                                 .help("Play from here")
                                 .accessibilityLabel("Play from \(Exporter.clock(u.start))")
                         }
+                        if u.fromRoomMic == true {
+                            Text("From room mic").font(.nightMeta).foregroundStyle(Night.text2)
+                        }
                         if let marks = UnsureWords.marks(text: u.text, start: u.start, end: u.end, words: m.words) {
                             // 0.8: unsure words lighter; the pencil fixes them (same flow as any line).
                             Text(UnsureWords.styled(u.text, marks: marks, normal: Night.text, unsure: Night.text3))

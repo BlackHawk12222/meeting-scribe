@@ -45,6 +45,7 @@ struct Utterance: Codable, Identifiable, Hashable {
     var end: Double
     var speakerKey: String // the diarizer's label inside this meeting, e.g. "S2"
     var text: String
+    var fromRoomMic: Bool? = nil
 }
 
 /// A voice the diarizer found inside ONE meeting ("S1", "S2"...).
@@ -89,6 +90,8 @@ enum MeetingStatus: String, Codable {
 struct SavedMeetingInput: Codable, Hashable {
     var fileName: String
     var speakerName: String
+    var isRoomBackup: Bool? = nil
+    var gaps: [MeetingMicGap]? = nil
 }
 
 struct Meeting: Codable, Identifiable, Hashable {

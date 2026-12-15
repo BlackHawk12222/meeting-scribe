@@ -285,7 +285,9 @@ final class Store: ObservableObject {
                 let path = track.url.standardizedFileURL.path
                 guard path.hasPrefix(root) else { return nil }
                 return SavedMeetingInput(fileName: String(path.dropFirst(root.count)),
-                                         speakerName: track.assignment.speakerName)
+                                         speakerName: track.assignment.speakerName,
+                                         isRoomBackup: track.assignment.isRoomBackup,
+                                         gaps: track.gaps)
             }
         }
         meetings.insert(m, at: 0)
@@ -375,9 +377,12 @@ final class Store: ObservableObject {
     private func processAssignedInputs(_ id: UUID, tracks: [SavedMeetingInput]) async {
         let started = Date()
         do {
-            // Speaker labels are fixed by input assignment, not guessed from the blended playback.
-            var words: [Word] = []
-            var lines: [Utterance] = []
+            struct CapturedWord {
+                let word: Word
+                let candidate: MeetingMicWords.Candidate
+                let speaker: String
+            }
+            var entries: [CapturedWord] = []
             var names: [String: String] = [:]
             var clusters: [SpeakerCluster] = []
             var speechTracks = tracks
@@ -387,31 +392,88 @@ final class Store: ObservableObject {
                     speechTracks.append(SavedMeetingInput(fileName: call.lastPathComponent, speakerName: "Mac sound"))
                 }
             }
+            func isRoom(_ track: SavedMeetingInput) -> Bool {
+                track.isRoomBackup == true || track.speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            func strength(_ word: Word, on samples: [Float]) -> Float {
+                let a = max(0, min(samples.count, Int(word.start * 16_000)))
+                let b = max(a, min(samples.count, Int(word.end * 16_000)))
+                guard b > a else { return 0 }
+                var power: Float = 0
+                for i in stride(from: a, to: b, by: 16) { power += samples[i] * samples[i] }
+                return sqrt(power / Float(max(1, (b - a + 15) / 16)))
+            }
+            let savedPeople = people
             for (n, track) in speechTracks.enumerated() {
-                let name = track.speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { continue } // ambient room backup; don't double-transcribe the room
                 guard let url = inputURL(track.fileName) else { throw CocoaError(.fileReadInvalidFileName) }
-                progressText[id] = "Transcribing input \(n + 1) of \(speechTracks.count)…"
+                let room = isRoom(track)
+                progressText[id] = room ? "Checking room mic for missed speech…" : "Transcribing input \(n + 1) of \(speechTracks.count)…"
                 let samples = try await Self.loadSamplesInBackground(url)
                 guard samples.count >= 8_000, samples.contains(where: { abs($0) > 0.001 }) else { continue }
-                let result = try await SpeechEngine.shared.transcribe(samples: samples)
-                guard !result.words.isEmpty else { continue }
-                let key = "mic:\(n + 1)"
-                let utterances = SpeechEngine.utterances(words: result.words, segments: []).map {
-                    Utterance(start: $0.start, end: $0.end, speakerKey: key, text: $0.text)
+
+                if room {
+                    // Match room voices separately. If diarization is unavailable, still recover
+                    // unlabelled speech instead of failing the other tracks.
+                    let roomResult = try? await SpeechEngine.shared.process(samples: samples)
+                    let roomWords: [Word]
+                    if let roomResult { roomWords = roomResult.words }
+                    else { roomWords = try await SpeechEngine.shared.transcribe(samples: samples).words }
+                    let roomLines = roomResult?.utterances ?? []
+                    var labels: [String: String] = [:]
+                    for cluster in roomResult?.clusters ?? [] {
+                        labels[cluster.key] = MeetingMicVoiceMap.best(cluster.centroid, people: savedPeople)?.0.name
+                    }
+                    var lineIndex = 0
+                    for word in roomWords {
+                        let mid = (word.start + word.end) / 2
+                        while lineIndex < roomLines.count && roomLines[lineIndex].end < mid { lineIndex += 1 }
+                        let cluster = lineIndex < roomLines.count && roomLines[lineIndex].start <= mid
+                            ? roomLines[lineIndex].speakerKey : "unknown"
+                        if let known = labels[cluster],
+                           let named = tracks.first(where: { !isRoom($0) && $0.speakerName == known }),
+                           !(named.gaps ?? []).contains(where: { $0.contains(mid) }) { continue }
+                        let key = "room:\(n + 1):\(cluster)"
+                        names[key] = labels[cluster] ?? "Room speaker"
+                        entries.append(.init(word: word, candidate: .init(start: word.start, end: word.end,
+                            text: word.text, route: n, strength: strength(word, on: samples), fromRoom: true), speaker: key))
+                    }
+                } else {
+                    let result = try await SpeechEngine.shared.transcribe(samples: samples)
+                    let key = "mic:\(n + 1)"
+                    names[key] = track.speakerName
+                    // Confidence adjusts gain-based bleed arbitration without discarding isolated audio.
+                    for word in result.words {
+                        let power = strength(word, on: samples) * (word.confidence ?? 0.8)
+                        entries.append(.init(word: word, candidate: .init(start: word.start, end: word.end,
+                             text: word.text, route: n, strength: power, fromRoom: false), speaker: key))
+                    }
                 }
-                names[key] = name
-                words += result.words
-                lines += utterances
-                clusters.append(SpeakerCluster(key: key, talkSeconds: utterances.reduce(0) {
-                    $0 + $1.end - $1.start
-                }, centroid: [], spanEmbeddings: []))
+            }
+            let kept = MeetingMicWords.keep(entries.map(\.candidate))
+            let chronological = kept.map { entries[$0] }.sorted {
+                $0.word.start == $1.word.start ? $0.speaker < $1.speaker : $0.word.start < $1.word.start
+            }
+            var lines: [Utterance] = []
+            var offset = 0
+            while offset < chronological.count {
+                let first = chronological[offset]
+                var end = offset + 1
+                while end < chronological.count, chronological[end].speaker == first.speaker,
+                      chronological[end].word.start - chronological[end - 1].word.end < 0.8,
+                      chronological[end].word.end - first.word.start < 18 { end += 1 }
+                lines += SpeechEngine.utterances(words: chronological[offset..<end].map(\.word), segments: []).map {
+                    Utterance(start: $0.start, end: $0.end, speakerKey: first.speaker, text: $0.text,
+                              fromRoomMic: first.candidate.fromRoom ? true : nil)
+                }
+                offset = end
+            }
+            for (key, grouped) in Dictionary(grouping: lines, by: \.speakerKey) {
+                clusters.append(.init(key: key, talkSeconds: grouped.reduce(0) { $0 + $1.end - $1.start },
+                                      centroid: [], spanEmbeddings: []))
             }
             guard let j = index(of: id) else { return }
-            meetings[j].words = words.sorted { $0.start < $1.start }
-            meetings[j].utterances = lines.sorted {
-                $0.start == $1.start ? $0.speakerKey < $1.speakerKey : $0.start < $1.start
-            }
+            meetings[j].words = chronological.map(\.word)
+            meetings[j].utterances = lines
             meetings[j].clusters = clusters
             meetings[j].microphoneSpeakerNames = names
             meetings[j].processingSeconds = Date().timeIntervalSince(started)

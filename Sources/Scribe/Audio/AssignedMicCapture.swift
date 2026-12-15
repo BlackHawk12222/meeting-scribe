@@ -1,5 +1,5 @@
 // Named meeting routes: one device tap, one isolated track per selected hardware channel.
-// Unlike the dictation engine, this never falls back to a different device.
+// Every named route keeps its device identity; a separate room route covers gaps.
 import AVFoundation
 import AudioToolbox
 import CoreAudio
@@ -11,6 +11,8 @@ struct MeetingMicAssignment: Codable, Hashable, Identifiable, Sendable {
     var channel: Int
     var speakerName: String
     var voiceIsolation: Bool = false
+    var suggestedRole: Bool? = nil
+    var isRoomBackup: Bool? = nil
 
     var id: String { "\(deviceUID.utf8.count):\(deviceUID):\(channel)" }
     var device: MicDevice? { MicDevices.inputs().first { $0.uid == deviceUID } }
@@ -19,6 +21,7 @@ struct MeetingMicAssignment: Codable, Hashable, Identifiable, Sendable {
 struct AssignedMicTrack: Sendable {
     var assignment: MeetingMicAssignment
     var url: URL
+    var gaps: [MeetingMicGap] = []
 }
 
 enum AssignedMicError: LocalizedError {
@@ -40,53 +43,166 @@ enum AssignedMicError: LocalizedError {
 
 @MainActor
 final class AssignedMicCapture {
-    private var engines: [AVAudioEngine] = []
-    private var hardwareInputs: [AssignedHALInput] = []
+    private struct RouteIO {
+        var engine: AVAudioEngine? = nil
+        var hal: AssignedHALInput? = nil
+        var observer: NSObjectProtocol? = nil
+        let deviceID: AudioDeviceID
+        let channels: Int
+        let activeChannels: Set<Int>
+        let rate: Double?
+    }
+    private var inputs: [String: RouteIO] = [:]
+    private var routes: [String: [MeetingMicAssignment]] = [:]
     private var writers: [AssignedMicWriter] = []
-    private var observers: [NSObjectProtocol] = []
     private var channelChecks: [AssignedChannelCheck] = []
+    private var retry: [String: MeetingMicRetry] = [:]
+    private var unavailable: [String: String] = [:]
+    private var recovering: Set<String> = []
+    private var directory: URL?
+    private var tolerant = false
+    private var lastPoll = 0.0
+    private(set) var restoration: String?
     private(set) var startedAt = Date()
     private(set) var lastIssues: [String] = []
     private var startedHostTime: UInt64 = 0
 
-    func start(_ assignments: [MeetingMicAssignment], directory: URL) throws {
-        guard engines.isEmpty, hardwareInputs.isEmpty else { throw AssignedMicError.alreadyRunning }
+    func start(_ assignments: [MeetingMicAssignment], directory: URL, allowMissing: Bool = false) throws {
+        guard self.directory == nil else { throw AssignedMicError.alreadyRunning }
         guard !assignments.isEmpty, Set(assignments.map(\.id)).count == assignments.count,
               assignments.allSatisfy({ $0.channel >= 0 }) else { throw AssignedMicError.invalidSelection }
         guard !assignments.contains(where: \.voiceIsolation) else { throw AssignedMicError.voiceIsolationUnsupported }
 
-        let deviceByUID = Dictionary(MicDevices.inputs().map { ($0.uid, $0) }, uniquingKeysWith: { a, _ in a })
-        var devices: [(MicDevice, [MeetingMicAssignment])] = []
-        for assignment in assignments {
-            guard let device = deviceByUID[assignment.deviceUID] else { throw AssignedMicError.disconnected }
-            let streamChannels = MicDevices.inputChannels(device.id)
-            guard assignment.channel < streamChannels else {
-                AppLog.log("assigned mic: \(MicDevices.safeName(device.name)) has \(streamChannels) input channel(s); channel \(assignment.channel + 1) was selected")
-                throw AssignedMicError.channelsMissing(MicDevices.safeName(device.name), streamChannels, assignment.channel + 1)
-            }
-            if let i = devices.firstIndex(where: { $0.0.uid == assignment.deviceUID }) {
-                devices[i].1.append(assignment)
-            } else {
-                devices.append((device, [assignment]))
-            }
-        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
         startedAt = Date()
         startedHostTime = mach_absolute_time()
+        tolerant = allowMissing
+        restoration = nil
+        lastPoll = 0
         lastIssues = []
-        do {
-            for (device, assignments) in devices {
-                try startDevice(device, assignments: assignments, directory: directory)
+        let devices = MicDevices.inputs()
+        var planned = assignments.map { route in
+            var route = route
+            if route.speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                route.isRoomBackup = true
             }
-        } catch {
-            let urls = writers.map { $0.track.url }
+            return route
+        }
+        // Keep the room on its own track, even when all named routes work.
+        if allowMissing, let room = devices.first(where: \.isBuiltIn),
+           !planned.contains(where: { $0.deviceUID == room.uid && $0.channel == 0 }) {
+            planned.append(MeetingMicAssignment(deviceUID: room.uid, channel: 0, speakerName: "",
+                                               isRoomBackup: true))
+        }
+        routes = Dictionary(grouping: planned, by: \.deviceUID)
+        var mostRecent: Error = AssignedMicError.disconnected
+        for uid in routes.keys.sorted() {
+            do {
+                guard let device = devices.first(where: { $0.uid == uid }) else { throw AssignedMicError.disconnected }
+                try connectAvailable(device)
+            } catch {
+                mostRecent = error
+                unavailable[uid] = devices.first(where: { $0.uid == uid }).map { MicDevices.safeName($0.name) }
+                    ?? (routes[uid]?.first?.speakerName.isEmpty == false ? routes[uid]?.first?.speakerName : nil) ?? "An assigned mic"
+                if !allowMissing {
+                    _ = stop()
+                    throw error
+                }
+            }
+        }
+        if inputs.isEmpty, allowMissing {
+            // Try an unassigned channel even without an internal mic (for example on a Mac mini).
+            for device in devices.sorted(by: { ($0.isBluetooth ? 1 : 0) < ($1.isBluetooth ? 1 : 0) }) {
+                guard MicDevices.inputChannels(device.id) > 0 else { continue }
+                let fallback = MeetingMicAssignment(deviceUID: device.uid, channel: 0, speakerName: "", isRoomBackup: true)
+                if !(routes[device.uid] ?? []).contains(where: { $0.id == fallback.id }) {
+                    routes[device.uid, default: []].append(fallback)
+                }
+                do { try connectAvailable(device); break } catch { mostRecent = error }
+            }
+        }
+        guard !inputs.isEmpty else {
             _ = stop()
-            for url in urls { try? FileManager.default.removeItem(at: url) }
-            throw error
+            throw mostRecent
         }
     }
 
-    private func startDevice(_ device: MicDevice, assignments: [MeetingMicAssignment], directory: URL) throws {
+    private func connectAvailable(_ device: MicDevice) throws {
+        guard let directory, let assignments = routes[device.uid] else { throw AssignedMicError.disconnected }
+        let count = MicDevices.inputChannels(device.id)
+        let available = MeetingMicRoutePlanner.available(assignments.map(\.channel), count: count,
+                                                       toleratesMissing: tolerant)
+        let active = assignments.filter { available.contains($0.channel) }
+        guard !active.isEmpty else {
+            throw AssignedMicError.channelsMissing(MicDevices.safeName(device.name), count,
+                                                  (assignments.map(\.channel).min() ?? 0) + 1)
+        }
+        let selected = try startDevice(device, assignments: active, directory: directory)
+        inputs[device.uid] = selected
+        if active.count < assignments.count {
+            unavailable[device.uid] = "\(MicDevices.safeName(device.name)) is missing a selected channel"
+        } else {
+            unavailable.removeValue(forKey: device.uid)
+        }
+    }
+
+    private func disconnect(_ uid: String) {
+        guard let io = inputs.removeValue(forKey: uid) else { return }
+        if let observer = io.observer { NotificationCenter.default.removeObserver(observer) }
+        if let engine = io.engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        io.hal?.stop()
+    }
+
+    func maintain() {
+        guard tolerant, directory != nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastPoll >= 0.75 else { return }
+        lastPoll = now
+        let devices = MicDevices.inputs()
+        for uid in routes.keys.sorted() {
+            let device = devices.first(where: { $0.uid == uid })
+            if let io = inputs[uid] {
+                let broken = writers.contains { writer in
+                    writer.track.assignment.deviceUID == uid && io.activeChannels.contains(writer.track.assignment.channel) && writer.isInterrupted
+                }
+                if let device, !broken, io.deviceID == device.id,
+                   io.channels == MicDevices.inputChannels(device.id),
+                   io.rate == MicDevices.nominalSampleRate(device.id) { continue }
+                disconnect(uid)
+                writers.filter { $0.track.assignment.deviceUID == uid }.forEach { $0.noteInterruption() }
+                recovering.insert(uid)
+                unavailable[uid] = (device.map { MicDevices.safeName($0.name) }
+                    ?? writers.first(where: { $0.track.assignment.deviceUID == uid })?.routeName
+                    ?? "An assigned mic") + " stopped sending audio"
+            }
+            guard let device else { continue } // do not spend retries while unplugged
+            var policy = retry[uid] ?? MeetingMicRetry()
+            guard policy.consume(at: now) else { continue }
+            retry[uid] = policy
+            do {
+                try connectAvailable(device)
+                recovering.insert(uid)
+            } catch {
+                unavailable[uid] = MicDevices.safeName(device.name)
+            }
+        }
+        for uid in Array(recovering) {
+            if inputs[uid] != nil, writers.contains(where: {
+                $0.track.assignment.deviceUID == uid && $0.monitor.snapshot().buffers > 0 && !$0.isInterrupted
+            }) {
+                recovering.remove(uid)
+                if unavailable[uid] == nil && restoration == nil {
+                    restoration = "\(devices.first(where: { $0.uid == uid }).map { MicDevices.safeName($0.name) } ?? "Microphone") is recording again."
+                }
+            }
+        }
+    }
+
+    private func startDevice(_ device: MicDevice, assignments: [MeetingMicAssignment], directory: URL) throws -> RouteIO {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         // Set the physical device before preparing/starting this engine. The raw tap preserves
@@ -125,18 +241,22 @@ final class AssignedMicCapture {
             }
         }
 
-        var routes: [AssignedMicWriter] = []
+        var selected: [AssignedMicWriter] = []
         for assignment in assignments {
-            let track = AssignedMicTrack(assignment: assignment,
-                url: directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("wav"))
-            let writer = try AssignedMicWriter(track: track, routeName: MicDevices.safeName(device.name),
-                                               hostOrigin: startedHostTime)
-            writers.append(writer)
-            routes.append(writer)
+            if let old = writers.first(where: { $0.track.assignment.id == assignment.id }) {
+                old.prepareResume()
+                selected.append(old)
+            } else {
+                let track = AssignedMicTrack(assignment: assignment,
+                    url: directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("wav"))
+                let writer = try AssignedMicWriter(track: track, routeName: name, hostOrigin: startedHostTime)
+                writers.append(writer)
+                selected.append(writer)
+            }
         }
-        let enabledRoutes = routes
+        let enabledRoutes = selected
         let channelCheck = AssignedChannelCheck(assignments)
-        channelChecks.append(channelCheck)
+        let rate = MicDevices.nominalSampleRate(device.id)
         if nativeUSB {
             // The graph has stale or converted formats: open the same USB receiver directly,
             // without changing the system default or padding missing channels.
@@ -145,8 +265,8 @@ final class AssignedMicCapture {
                 for writer in enabledRoutes { writer.feed(buffer, at: when) }
             }
             try hal.start()
-            hardwareInputs.append(hal)
-            return
+            channelChecks.append(channelCheck)
+            return RouteIO(hal: hal, deviceID: device.id, channels: streams, activeChannels: Set(assignments.map(\.channel)), rate: rate)
         }
         input.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { buffer, when in
             channelCheck.feed(buffer)
@@ -156,13 +276,12 @@ final class AssignedMicCapture {
         do {
             try engine.start()
             guard input.auAudioUnit.deviceID == device.id else { throw AssignedMicError.disconnected }
-            engines.append(engine)
             let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                                     object: engine, queue: .main) { _ in
-                // Do not resume a named route after Core Audio invalidates or remaps its graph.
-                for writer in enabledRoutes { writer.markReconfigured() }
+                for writer in enabledRoutes { writer.noteInterruption() }
             }
-            observers.append(observer)
+            channelChecks.append(channelCheck)
+            return RouteIO(engine: engine, observer: observer, deviceID: device.id, channels: streams, activeChannels: Set(assignments.map(\.channel)), rate: rate)
         } catch {
             input.removeTap(onBus: 0)
             engine.stop()
@@ -172,38 +291,55 @@ final class AssignedMicCapture {
 
     var level: Float { writers.map(\.meter).max() ?? 0 }
 
+    func takeRestoration() -> String? {
+        defer { restoration = nil }
+        return restoration
+    }
+
     var lostInput: String? {
-        writers.compactMap { writer -> String? in
-            if let failure = writer.failureMessage { return failure }
-            let state = writer.monitor.snapshot()
-            guard state.sinceLastBuffer > 3 || state.silentRun > 10 else { return nil }
-            return "\(writer.routeName) · channel \(writer.track.assignment.channel + 1)"
-        }.first
+        let missed = unavailable.sorted { $0.key < $1.key }.first?.value
+        if let missed { return missed + (missed.hasSuffix("channel") || missed.hasSuffix("audio") ? "." : " is not available.") }
+        return writers.first(where: {
+            inputs[$0.track.assignment.deviceUID]?.activeChannels.contains($0.track.assignment.channel) == true && $0.isInterrupted
+        }).map { "\($0.routeName) stopped sending audio." }
+    }
+
+    var hasRoomBackup: Bool {
+        writers.contains { writer in
+            writer.track.assignment.isRoomBackup == true &&
+            inputs[writer.track.assignment.deviceUID] != nil && !writer.isInterrupted
+        }
+    }
+
+    func peakLevels() -> [String: Float] {
+        Dictionary(uniqueKeysWithValues: writers.map { ($0.track.assignment.id, $0.rawPeak) })
+    }
+
+    func openingTracks() -> [(MeetingMicAssignment, [Float])] {
+        writers.compactMap { writer in
+            guard writer.track.assignment.suggestedRole == true,
+                  writer.track.assignment.isRoomBackup != true else { return nil }
+            return (writer.track.assignment, writer.voiceSample())
+        }
     }
 
     @discardableResult
     func stop() -> [AssignedMicTrack] {
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        observers.removeAll()
-        for engine in engines {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-        }
-        engines.removeAll()
-        for input in hardwareInputs { input.stop() }
-        hardwareInputs.removeAll()
-        for writer in writers { writer.close() }
-        lastIssues = writers.compactMap { writer in
-            let state = writer.monitor.snapshot()
-            if let failure = writer.failureMessage { return failure }
-            if state.buffers == 0 || state.sinceLastBuffer > 3 || state.silentRun > 10 {
-                return "\(writer.routeName) · channel \(writer.track.assignment.channel + 1) stopped sending audio."
-            }
-            return nil
-        }
-        var tracks = writers.filter { $0.monitor.snapshot().buffers > 0 }.map(\.track)
-        for writer in writers where writer.monitor.snapshot().buffers == 0 {
+        guard directory != nil else { return [] }
+        for uid in Array(inputs.keys) { disconnect(uid) }
+        let now = mach_absolute_time()
+        let endFrame = Int64((AVAudioTime.seconds(forHostTime: now - startedHostTime) * 16_000).rounded())
+        let recorded = writers.filter { $0.everRecorded }
+        var tracks = recorded.map { $0.finish(at: endFrame) }
+        for writer in writers where !writer.everRecorded {
+            writer.close()
             try? FileManager.default.removeItem(at: writer.track.url)
+        }
+        lastIssues = recorded.flatMap { writer in
+            writer.track.assignment.isRoomBackup == true ? [] : writer.gapNotice
+        }
+        if !unavailable.isEmpty {
+            lastIssues.append("Some mic channels were unavailable. Available tracks were kept.")
         }
         let mirrored = channelChecks.flatMap(\.duplicatedRoutes)
         channelChecks.removeAll()
@@ -213,10 +349,16 @@ final class AssignedMicCapture {
                 guard let i = tracks.firstIndex(where: { $0.assignment.id == a }),
                       let j = tracks.firstIndex(where: { $0.assignment.id == b }) else { continue }
                 tracks[i].assignment.speakerName = ""
+                tracks[i].assignment.isRoomBackup = true
                 try? FileManager.default.removeItem(at: tracks.remove(at: j).url)
             }
         }
         writers.removeAll()
+        routes.removeAll()
+        retry.removeAll()
+        unavailable.removeAll()
+        recovering.removeAll()
+        directory = nil
         return tracks
     }
 
@@ -404,6 +546,11 @@ private final class AssignedMicWriter: @unchecked Sendable {
     private var cursor: Int64 = 0
     private var latestPeak: Float = 0
     private var failure: String?
+    private var hardFailure = false
+    private var recorded = false
+    private var interrupted = false
+    private var gaps: [MeetingMicGap] = []
+    private var opening: [Float] = []
 
     init(track: AssignedMicTrack, routeName: String, hostOrigin: UInt64) throws {
         self.track = track
@@ -419,6 +566,11 @@ private final class AssignedMicWriter: @unchecked Sendable {
         defer { lock.unlock() }
         return failure
     }
+    var rawPeak: Float {
+        lock.lock(); defer { lock.unlock() }
+        return latestPeak
+    }
+
     var meter: Float {
         lock.lock()
         defer { lock.unlock() }
@@ -467,28 +619,97 @@ private final class AssignedMicWriter: @unchecked Sendable {
             elapsed = max(0, AVAudioTime.seconds(forHostTime: now - hostOrigin) - Double(n) / f.sampleRate)
         }
         let targetStart = Int64((elapsed * 16_000).rounded())
+        let adjustment = MeetingMicTimeline.adjustment(cursor: cursor, hostStart: targetStart,
+                                                     frameCount: Int(output.frameLength), resumed: interrupted)
         do {
-            // Fill start delays and real gaps. Avoid turning normal converter latency/clock jitter
-            // into clicks. Every track starts at the same host-clock tick.
-            let gap = targetStart - cursor
-            if gap > (cursor == 0 ? 0 : 1_600) {
-                try AssignedMicMix.silence(gap, into: file)
-                cursor += gap
+            if adjustment.gap > 0 {
+                try AssignedMicMix.silence(adjustment.gap, into: file)
+                gaps.append(MeetingMicGap(start: Double(cursor) / 16_000,
+                                         end: Double(cursor + adjustment.gap) / 16_000))
+                cursor += adjustment.gap
             }
-            try file.write(from: output)
-            cursor += Int64(output.frameLength)
+            let aligned = adjustment.frames == Int(output.frameLength) ? output :
+                Self.resize(output, frames: adjustment.frames) ?? output
+            try file.write(from: aligned)
+            cursor += Int64(aligned.frameLength)
+            recorded = true
+            interrupted = false
+            if track.assignment.suggestedRole == true, elapsed < 20, opening.count < 320_000,
+               peak > 0.005, let p = aligned.floatChannelData?[0] {
+                opening.append(contentsOf: UnsafeBufferPointer(start: p,
+                    count: min(Int(aligned.frameLength), 320_000 - opening.count)))
+            }
             latestPeak = peak
             monitor.feed(peak: peak, duration: Double(n) / f.sampleRate)
         } catch {
+            hardFailure = true
             failure = "Couldn't save audio from \(routeName)."
         }
     }
 
-    func markReconfigured() {
+    private static func resize(_ input: AVAudioPCMBuffer, frames: Int) -> AVAudioPCMBuffer? {
+        guard frames > 1, input.frameLength > 1, let src = input.floatChannelData?[0],
+              let out = AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: AVAudioFrameCount(frames)),
+              let dst = out.floatChannelData?[0] else { return nil }
+        out.frameLength = AVAudioFrameCount(frames)
+        let last = Int(input.frameLength) - 1
+        let scale = Double(last) / Double(frames - 1)
+        for n in 0..<frames {
+            let x = Double(n) * scale
+            let i = min(last, Int(x))
+            dst[n] = src[i] + (src[min(last, i + 1)] - src[i]) * Float(x - Double(i))
+        }
+        return out
+    }
+
+    var isInterrupted: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return failure != nil || monitor.snapshot().sinceLastBuffer > 3
+    }
+
+    var everRecorded: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return recorded
+    }
+
+    var gapNotice: [String] {
+        lock.lock(); defer { lock.unlock() }
+        guard !gaps.isEmpty, gaps.contains(where: { $0.end - $0.start > 0.25 }) else { return [] }
+        return ["\(routeName) · channel \(track.assignment.channel + 1) had an audio gap."]
+    }
+
+    func voiceSample() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        return opening
+    }
+
+    func noteInterruption() {
         lock.lock()
-        failure = "\(routeName) changed while recording. Check the input before the next meeting."
+        if !hardFailure { failure = "\(routeName) changed or disconnected." }
+        interrupted = true
         latestPeak = 0
         lock.unlock()
+    }
+
+    func prepareResume() {
+        lock.lock()
+        if !hardFailure { failure = nil }
+        converter = nil
+        monitor.reset()
+        lock.unlock()
+    }
+
+    func finish(at end: Int64) -> AssignedMicTrack {
+        lock.lock()
+        defer { file = nil; lock.unlock() }
+        if end > cursor, let file {
+            if (try? AssignedMicMix.silence(end - cursor, into: file)) != nil, end - cursor > 4_000 {
+                gaps.append(.init(start: Double(cursor) / 16_000, end: Double(end) / 16_000))
+            }
+        }
+        var saved = track
+        saved.gaps = gaps
+        return saved
     }
 
     func close() {

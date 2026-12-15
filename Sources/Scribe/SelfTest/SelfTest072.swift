@@ -104,6 +104,15 @@ enum SelfTest072 {
         let a092 = await SelfTest092.run()
         out["v092"] = a092.0; failures += a092.1
         SelfTest.mark("v092 done")
+        let a093 = SelfTest093.run()
+        let swapped = await SelfTest093.checkSwappedVoices()
+        var micChecks = a093.0
+        micChecks["swapped_transmitters_and_uncertain_voice"] = swapped
+        out["v093"] = micChecks
+        failures += a093.1
+        if !swapped { failures.append("v093 swapped transmitters and uncertain voice") }
+        log("v093 swapped_transmitters_and_uncertain_voice: \(swapped ? "PASS" : "FAIL")")
+        SelfTest.mark("v093 done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }

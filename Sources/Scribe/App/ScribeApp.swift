@@ -182,7 +182,8 @@ final class AppModel: ObservableObject {
             guard !dictation.state.isBusy else { alertText = "Finish dictating before you start the meeting."; return }
             do {
                 let cleanup = UserDefaults.standard.object(forKey: "noiseCleanup") as? Bool ?? false
-                try recorder.start(to: store.newRecordingURL(), noiseCleanup: cleanup, assignments: assignments)
+                try recorder.start(to: store.newRecordingURL(), noiseCleanup: cleanup, assignments: assignments,
+                                   voicePeople: store.people)
             } catch {
                 alertText = "Couldn't start recording: \(error.localizedDescription)"
             }

@@ -36,6 +36,17 @@ final class Recorder: ObservableObject {
     @Published private(set) var systemAudioActive = false
     /// 0.7.5: what's wrong with a source right now (nil = fine). Shown on the live meeting view.
     @Published private(set) var problem: AudioProblem?
+    @Published private(set) var micRestoration: String?
+    @Published private(set) var micMappingNotice: String?
+    private var micNames: [String: String] = [:]
+    private var previousMicNames: [String: String] = [:]
+    private var mappingTask: Task<Void, Never>?
+
+    func undoMicMapping() {
+        micNames = previousMicNames
+        micMappingNotice = nil
+    }
+
     private var assignedCapture: AssignedMicCapture?
     private(set) var isFinishing = false
     private(set) var usesAssignedInputs = false
@@ -51,7 +62,7 @@ final class Recorder: ObservableObject {
             case .micSilent: return "Scribe isn't hearing the microphone"
             case .micNoAudio: return "The microphone stopped sending audio"
             case .micDenied: return "Scribe can't use the microphone"
-            case .assignedMicLost: return "An assigned microphone stopped sending audio"
+            case .assignedMicLost: return "A microphone is unavailable"
             case .systemSilent: return "Scribe can't hear the Mac's sound"
             case .systemFailed: return "Scribe couldn't record the Mac's sound"
             }
@@ -61,7 +72,7 @@ final class Recorder: ObservableObject {
             case .micSilent: return "It has recorded pure silence for over 10 seconds. Check that Scribe is allowed in Microphone settings and that the input isn't muted."
             case .micNoAudio: return "Check the input device in Sound settings, or stop and start the meeting again."
             case .micDenied: return "Turn on Scribe in System Settings › Privacy & Security › Microphone."
-            case .assignedMicLost(let name): return "\(name). The other microphones will keep recording. Scribe will not switch this speaker to another mic."
+            case .assignedMicLost(let detail): return detail
             case .systemSilent: return "If a call is playing, allow Scribe under System Audio Recording Only in Settings. Until then only your microphone is recorded."
             case .systemFailed(let why): return "Only the microphone is being recorded (\(why))."
             }
@@ -111,8 +122,14 @@ final class Recorder: ObservableObject {
     /// Settings › Meetings › "Also record the Mac's sound" (default on).
     static var recordSystemAudio: Bool { UserDefaults.standard.object(forKey: "meetingSystemAudio") as? Bool ?? true }
 
-    func start(to url: URL, noiseCleanup: Bool, assignments: [MeetingMicAssignment] = []) throws {
+    func start(to url: URL, noiseCleanup: Bool, assignments: [MeetingMicAssignment] = [], voicePeople: [Person] = []) throws {
         guard !isRecording, !isFinishing else { throw AssignedMicError.alreadyRunning }
+        micRestoration = nil
+        micMappingNotice = nil
+        micNames = [:]
+        previousMicNames = [:]
+        mappingTask?.cancel()
+        mappingTask = nil
         finishedAssignedTracks = []
         finishedAssignedSystemTrack = nil
         finishedAssignedIssues = []
@@ -149,7 +166,7 @@ final class Recorder: ObservableObject {
                 .appendingPathComponent("assigned-mics", isDirectory: true)
                 .appendingPathComponent(url.deletingPathExtension().lastPathComponent, isDirectory: true)
             do {
-                try capture.start(assignments, directory: folder)
+                try capture.start(assignments, directory: folder, allowMissing: true)
             } catch {
                 currentURL = nil
                 throw error
@@ -157,6 +174,26 @@ final class Recorder: ObservableObject {
             clock.markMicOrigin(capture.startedAt)
             assignedCapture = capture
             usesAssignedInputs = true
+            if assignments.contains(where: { $0.suggestedRole == true }) {
+                mappingTask = Task { [weak self, weak capture] in
+                    try? await Task.sleep(nanoseconds: 16_000_000_000)
+                    guard !Task.isCancelled, let self, let capture, self.assignedCapture === capture else { return }
+                    let opening = capture.openingTracks()
+                    let mapped = await MeetingMicVoiceMap.resolve(opening, people: voicePeople)
+                    guard !Task.isCancelled, self.assignedCapture === capture else { return }
+                    self.previousMicNames = Dictionary(uniqueKeysWithValues: opening.map {
+                        ($0.0.id, $0.0.speakerName)
+                    })
+                    self.micNames = mapped
+                    let changes = opening.compactMap { route, _ -> String? in
+                        guard let name = mapped[route.id], name != route.speakerName else { return nil }
+                        return "\(route.speakerName) → \(name)"
+                    }
+                    if !changes.isEmpty {
+                        self.micMappingNotice = "Mic labels updated: " + changes.joined(separator: ", ")
+                    }
+                }
+            }
             noiseCleanupActive = false
         }
         if Self.recordSystemAudio { startSystemAudio(next: url) }
@@ -336,9 +373,18 @@ final class Recorder: ObservableObject {
     private func watchdog() {
         guard isRecording else { return }
         if let capture = assignedCapture {
+            capture.maintain()
+            if let restored = capture.takeRestoration() {
+                micRestoration = restored
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    if self?.micRestoration == restored { self?.micRestoration = nil }
+                }
+            }
             level = capture.level
             if let disconnected = capture.lostInput {
-                problem = .assignedMicLost(disconnected)
+                let coverage = capture.hasRoomBackup ? " Recording with the room mic for now." : " Any other working mics will keep recording."
+                problem = .assignedMicLost(disconnected + coverage)
             } else {
                 if case .assignedMicLost? = problem { problem = nil }
                 watchSystemAudio()
@@ -411,8 +457,18 @@ final class Recorder: ObservableObject {
         isFinishing = true
         defer { isFinishing = false }
         let wasAssigned = usesAssignedInputs
+        mappingTask?.cancel()
+        mappingTask = nil
         if let capture = assignedCapture {
-            finishedAssignedTracks = capture.stop()
+            var unknown = 0
+            finishedAssignedTracks = capture.stop().map { original in
+                var track = original
+                if track.assignment.suggestedRole == true && track.assignment.isRoomBackup != true {
+                    unknown += 1
+                    track.assignment.speakerName = micNames[track.assignment.id] ?? "Speaker \(unknown)"
+                }
+                return track
+            }
             finishedAssignedIssues = capture.lastIssues
             assignedCapture = nil
         }
