@@ -244,6 +244,8 @@ struct DictationSettingsTab: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var pro = ProModel.shared
     @AppStorage(DictationSettings.onlyMyVoiceKey) private var onlyMyVoice = false
+    /// 0.9.4: word-level "Skip other voices" (Off / Auto / Always).
+    @AppStorage(DictationSettings.wordVoiceKey) private var wordVoice = WordVoiceMode.auto.rawValue
     @EnvironmentObject var dictation: DictationController
     @AppStorage("holdKey") private var holdKey = HoldKey.rightOption.rawValue
     @AppStorage("dictationMode") private var mode = DictationMode.both.rawValue
@@ -300,6 +302,16 @@ struct DictationSettingsTab: View {
                                   : "Set up My voice in Settings › Meetings",
                               isOn: Binding(get: { store.myVoiceEnrolled && onlyMyVoice }, set: { onlyMyVoice = $0 }))
                         .disabled(!store.myVoiceEnrolled)
+                    NightDivider()
+                    if store.myVoiceEnrolled {
+                        SettingRow(title: "Skip other voices",
+                                   detail: "Word by word. Auto turns on when it's noisy or someone else is talking") {
+                            NightSegmented(selection: $wordVoice,
+                                           options: WordVoiceMode.allCases.map { (value: $0.rawValue, title: $0.title) })
+                        }
+                    } else {
+                        SettingRow(title: "Skip other voices", detail: "Train My voice to use this.") { EmptyView() }
+                    }
                 } else {
                     SettingRow(title: "Only my voice", detail: "Skip speech that isn't yours. Part of Scribe Pro.") {
                         Button("Upgrade") { pro.ask(.myVoice) }.buttonStyle(NightButtonStyle(kind: .secondary, height: 28))

@@ -13,6 +13,8 @@ enum Main {
         ScribeFonts.register()               // the bundled Manrope (Resources/Fonts, SIL OFL 1.1)
         if CommandLine.arguments.contains("--selftest") {
             SelfTest.runAndExit()            // never returns
+        } else if CommandLine.arguments.contains("--bench-my-voice") {
+            MyVoiceBench.runAndExit()        // 0.9.4: scripts/bench-my-voice.sh, local only, never returns
         } else if CommandLine.arguments.contains("--snapshot") {
             Snapshot.runAndExit()            // renders the UI to PNGs (CI screenshots), never returns
         } else {

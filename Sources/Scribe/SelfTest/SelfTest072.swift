@@ -108,6 +108,11 @@ enum SelfTest072 {
         out["v093"] = a093.0
         failures += a093.1
         SelfTest.mark("v093 done")
+        // 0.9.4: Skip other voices (word-level voice check), synthetic counting + LibriSpeech.
+        let a094 = await SelfTest094.run()
+        out["v094"] = a094.0
+        failures += a094.1
+        SelfTest.mark("v094 done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }

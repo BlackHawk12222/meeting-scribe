@@ -107,6 +107,17 @@ enum DictationSettings {
     static let onlyMyVoiceKey = "dictationOnlyMyVoice"
     static var onlyMyVoice: Bool { defaults.bool(forKey: onlyMyVoiceKey) }
 
+    /// 0.9.4 "Skip other voices" (under Only my voice): the word-level check. Default Auto.
+    static let wordVoiceKey = "dictationWordVoiceCheck"
+    static var wordVoiceMode: WordVoiceMode { WordVoiceMode(rawValue: defaults.string(forKey: wordVoiceKey) ?? "") ?? .auto }
+
+    /// The check for this take, or nil: Off, no trained My voice, not Pro (same gate as Only my
+    /// voice), or a Whisper engine (no word timings).
+    static func wordCheckRequest(pro: Bool, person: Person?, whisper: Bool, mode: WordVoiceMode = wordVoiceMode) -> WordVoiceCheck.Request? {
+        guard mode != .off, pro, !whisper, let enrolled = DictationVoiceFilter.enrollment(enabled: true, person: person) else { return nil }
+        return WordVoiceCheck.Request(enrolled: enrolled, mode: mode, noisy: false)
+    }
+
     static var holdKey: HoldKey { HoldKey(rawValue: defaults.string(forKey: "holdKey") ?? "") ?? .rightOption }
     static var mode: DictationMode { DictationMode(rawValue: defaults.string(forKey: "dictationMode") ?? "") ?? .both }
     static var aiCleanup: Bool { defaults.object(forKey: "aiCleanup") as? Bool ?? true }

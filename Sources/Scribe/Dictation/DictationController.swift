@@ -36,7 +36,8 @@ enum Dictation {
     /// isn't loaded yet falls back to Parakeet for this dictation instead of making you wait.
     static func run(samples: [Float], useAI: Bool, removeFillers: Bool, live: Bool = false,
                     session: UUID? = nil, asrOverride: AsrManager? = nil,
-                    engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil) async throws -> Result {
+                    engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil,
+                    wordCheck: WordVoiceCheck.Request? = nil) async throws -> Result {
         let chosen = engine ?? DictationEngine.current
         var external: (@Sendable ([Float]) async throws -> String)? = nil
         var useWhisper = false
@@ -47,7 +48,8 @@ enum Dictation {
             external = { audio in try await WhisperEngine.shared.transcribe(audio, engine: chosen) }
         }
         let t = try await SpeechEngine.shared.dictate(samples: samples, live: live, session: session,
-                                                      asrOverride: asrOverride, external: external, enrolledVoice: enrolledVoice)
+                                                      asrOverride: asrOverride, external: external, enrolledVoice: enrolledVoice,
+                                                      wordCheck: wordCheck)
         let t0 = Date()
         // 0.7.6: learned fix-ups + "Boost my words" first, then the rules (fillers, false starts,
         // numbers, capitals) and your vocabulary list. All < 20 ms.
@@ -121,6 +123,10 @@ final class DictationController: ObservableObject {
     /// an old recording's text can never be inserted for a new one.
     private var session = UUID()
     private var sessionEnrolledVoice: [[Float]]?
+    /// 0.9.4: your voiceprint for the word-level check (Settings › Only my voice › Skip other voices).
+    private var sessionWordCheck: WordVoiceCheck.Request?
+    /// 0.9.4: the noise meter said "Too loud here" at any point of this take.
+    private var sawTooLoud = false
     private weak var store: Store?
     private weak var recorder: Recorder?
     private var startedAt: Date?
@@ -172,6 +178,7 @@ final class DictationController: ObservableObject {
             self.tape.add(level)
             if self.noiseMeter.feed(level: level, at: Date().timeIntervalSinceReferenceDate) {
                 self.tooLoud = self.noiseMeter.tooLoud
+                if self.tooLoud { self.sawTooLoud = true }
             }
         }
         // Every slice of mic audio also goes to the live voice detector (see SpeechEngine).
@@ -320,11 +327,17 @@ final class DictationController: ObservableObject {
         // 0.9.1.0: Only my voice is part of Pro.
         sessionEnrolledVoice = DictationVoiceFilter.enrollment(enabled: DictationSettings.onlyMyVoice && ProModel.shared.isPro,
                                                                person: store?.myPerson)
+        // 0.9.4: the word-level check (Off / Auto / Always). Only with a trained My voice; same Pro
+        // gate as Only my voice. It runs on finished words, so early sentences and Tachys stay on.
+        sessionWordCheck = DictationSettings.wordCheckRequest(pro: ProModel.shared.isPro, person: store?.myPerson,
+                                                              whisper: DictationEngine.current.isWhisper)
+        sawTooLoud = false
         let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
         let rewarm = !DictationEngine.current.isWhisper
+        let voiceGrid = sessionWordCheck != nil
         liveConsumer = Task.detached(priority: .userInitiated) {
             // 0.8.6: a press after a quiet spell re-warms Parakeet while you talk (not for Whisper).
-            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts, rewarm: rewarm)
+            await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts, rewarm: rewarm, voiceGrid: voiceGrid)
             for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
         }
         hideWork?.cancel()
@@ -380,6 +393,9 @@ final class DictationController: ObservableObject {
         let mySession = session
         let enrolledVoice = sessionEnrolledVoice
         sessionEnrolledVoice = nil
+        var wordCheck = sessionWordCheck
+        wordCheck?.noisy = sawTooLoud || tooLoud
+        sessionWordCheck = nil
         Task {
             // Keep listening 150 ms after you let go, so the last sound isn't cut off.
             // Tachys: skipped when you had already stopped talking (≥ 0.4 s of quiet at the end).
@@ -417,7 +433,7 @@ final class DictationController: ObservableObject {
                 let style = DictationStyle.current
                 let r = try await Dictation.run(samples: samples, useAI: style.useAI,
                                                 removeFillers: style.removeFillers, live: true,
-                                                session: mySession, enrolledVoice: enrolledVoice)
+                                                session: mySession, enrolledVoice: enrolledVoice, wordCheck: wordCheck)
                 guard mySession == session else { return }      // a newer recording started: drop this one
                 let finalText = style.finish(cleaned: r.text, raw: r.heard)
                 guard !finalText.isEmpty else {

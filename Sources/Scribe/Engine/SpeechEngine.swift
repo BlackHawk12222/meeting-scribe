@@ -176,6 +176,8 @@ struct DictationTranscript: Sendable {
     var boostReplacements: [String] = []
     /// Tachys: "hit" (speculative pass reused), "miss", "full" (end not quiet yet), "off".
     var tachys: String = "off"
+    /// 0.9.4: the word-level voice check (nil = not run).
+    var voiceCheck: WordVoiceCheck.Report? = nil
 }
 
 actor SpeechEngine {
@@ -399,8 +401,21 @@ actor SpeechEngine {
     /// All audio fed so far this session (to cut out finished sentences while you still talk).
     private var liveAudio: [Float] = []
     private var liveSegmentStart: Int?
-    /// Sentences already transcribed WHILE the key was still held: (where it ended, its text).
-    private var liveEarly: [(end: Int, task: Task<String, Error>)] = []
+    /// Sentences already transcribed WHILE the key was still held: (where it began and ended, the
+    /// model's result). 0.9.4: the whole result (word timings too), for the word-level voice check.
+    private var liveEarly: [(begin: Int, end: Int, task: Task<ASRResult, Error>)] = []
+    /// 0.9.4 voice grid (WordVoiceCheck.swift): a voice vector for every 1.2 s window, every 0.5 s,
+    /// computed while you talk so only the last second is left after release.
+    private var grid = VoiceGrid()
+    struct VoiceGrid {
+        var on = false
+        var windows: [WordVoiceCheck.GridWindow] = []
+        var next = 0
+        var inflight: Task<[WordVoiceCheck.GridWindow], Never>?
+        var embedMs = 0.0
+    }
+    static let gridWindowSamples = Int(WordVoiceCheck.window * 16_000)
+    static let gridHopSamples = Int(WordVoiceCheck.hop * 16_000)
     /// Tachys: the speculative final pass (see TachysEngine.swift).
     private var tachys = TachysEngine()
     /// True while dictate() catches the VAD up after release (no new speculation then).
@@ -443,7 +458,7 @@ actor SpeechEngine {
     /// it always does one pass after release, so early Parakeet work would be wasted).
     private var liveEarlyEnabled = true
 
-    func liveVadStart(session: UUID? = nil, earlyParts: Bool = true, rewarm: Bool = false) {
+    func liveVadStart(session: UUID? = nil, earlyParts: Bool = true, rewarm: Bool = false, voiceGrid: Bool = false) {
         lastDictationActivity = Date()
         if rewarm { rewarmIfIdle() }
         liveEarlyEnabled = earlyParts
@@ -458,6 +473,8 @@ actor SpeechEngine {
         liveSession = session
         liveActive = vad != nil
         tachys.reset(active: liveActive && earlyParts && TachysEngine.enabled)
+        grid = VoiceGrid()
+        grid.on = voiceGrid
     }
 
     func liveVadCancel() {
@@ -478,6 +495,7 @@ actor SpeechEngine {
         lastDictationActivity = Date()
         livePending += samples
         liveAudio += samples
+        gridPump()
         guard !liveDraining else { return }        // another call is already working through the queue
         liveDraining = true
         defer { liveDraining = false }
@@ -513,8 +531,8 @@ actor SpeechEngine {
                 let end = min(ev.sampleIndex, liveAudio.count)
                 if liveEarlyEnabled, end - begin >= 16_000 * 3 / 4, liveAudio.count >= Int(Self.earlyTranscribeAfterSeconds * 16_000) {
                     let audio = Array(liveAudio[begin..<end])
-                    let task = Task { try await Self.transcribeShort(asr, audio) }
-                    liveEarly.append((end: end, task: task))
+                    let task = Task { try await Self.transcribeShortResult(asr, audio) }
+                    liveEarly.append((begin: begin, end: end, task: task))
                     Perf.log.info("early sentence: \(Double(end - begin) / 16_000, format: .fixed(precision: 1))s sent to ASR while still talking")
                 }
             }
@@ -584,10 +602,146 @@ actor SpeechEngine {
     /// ANE compile). The streaming variants (Parakeet EOU 120M, Unified 0.6B 320–2080 ms) are
     /// separate models too. Switching = a model change, not a code tweak; not done in 0.3.
     private static func transcribeShort(_ asr: AsrManager, _ audio: [Float]) async throws -> String {
+        try await transcribeShortResult(asr, audio).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func transcribeShortResult(_ asr: AsrManager, _ audio: [Float]) async throws -> ASRResult {
         var a = audio
         if a.count < 16_000 { a += [Float](repeating: 0, count: 16_000 - a.count) }
         var st = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-        return try await asr.transcribe(a, decoderState: &st).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await asr.transcribe(a, decoderState: &st)
+    }
+
+    // MARK: 0.9.4 voice grid + word-level voice check (WordVoiceCheck.swift)
+
+    /// Embeds the next finished windows (≤ 4 per batch) while the key is held. One batch at a time.
+    private func gridPump() {
+        guard grid.on, grid.inflight == nil, grid.next + Self.gridWindowSamples <= liveAudio.count else { return }
+        var starts: [Int] = []
+        while starts.count < 4, grid.next + Self.gridWindowSamples <= liveAudio.count {
+            starts.append(grid.next)
+            grid.next += Self.gridHopSamples
+        }
+        let base = starts[0]
+        let slice = Array(liveAudio[base..<(starts[starts.count - 1] + Self.gridWindowSamples)])
+        let task = Task { await self.gridEmbed(slice, base: base, starts: starts) }
+        grid.inflight = task
+        Task { let w = await task.value; await self.gridCollect(task, w) }
+    }
+
+    private func gridCollect(_ task: Task<[WordVoiceCheck.GridWindow], Never>, _ w: [WordVoiceCheck.GridWindow]) {
+        guard grid.on, grid.inflight == task else { return }
+        grid.inflight = nil
+        grid.windows += w
+        if w.isEmpty { grid.on = false }      // the speaker model failed: the check skips this take
+        gridPump()
+    }
+
+    /// Voice vectors for windows starting at `starts` (samples, recording time) of `slice` (from `base`).
+    private func gridEmbed(_ slice: [Float], base: Int, starts: [Int]) async -> [WordVoiceCheck.GridWindow] {
+        let t0 = Date()
+        let spans = starts.map { s -> Range<Double> in
+            Double(s - base) / 16_000..<Double(s - base + Self.gridWindowSamples) / 16_000
+        }
+        guard let v = try? await vectors(samples: slice, spans: spans), v.count == starts.count else { return [] }
+        grid.embedMs += Date().timeIntervalSince(t0) * 1000
+        return zip(starts, v).map { WordVoiceCheck.GridWindow(center: Double($0 + Self.gridWindowSamples / 2) / 16_000, vector: $1) }
+    }
+
+    /// The whole grid for `samples`: what was embedded live, the batch still running, then the rest.
+    private func gridComplete(have: [WordVoiceCheck.GridWindow], inflight: Task<[WordVoiceCheck.GridWindow], Never>?,
+                              next: Int, samples: [Float]) async -> [WordVoiceCheck.GridWindow] {
+        var w = have
+        if let inflight { w += await inflight.value }
+        var starts: [Int] = []
+        var s = next
+        while s + Self.gridWindowSamples <= samples.count { starts.append(s); s += Self.gridHopSamples }
+        // The last word: one more window ending at the end of the take when > 0.25 s isn't covered.
+        let covered = s - Self.gridHopSamples + Self.gridWindowSamples      // end of the last window so far
+        let lastStart = max(0, samples.count - Self.gridWindowSamples)
+        if (w.isEmpty && starts.isEmpty) || samples.count - covered > Self.gridHopSamples / 2 {
+            starts.append(lastStart)
+        }
+        var i = 0
+        while i < starts.count {
+            let batch = Array(starts[i..<min(starts.count, i + 8)])
+            let base = batch[0]
+            let end = min(samples.count, batch[batch.count - 1] + Self.gridWindowSamples)
+            let slice = Array(samples[base..<end])
+            let spans = batch.map { st -> Range<Double> in
+                Double(st - base) / 16_000..<Double(min(samples.count, st + Self.gridWindowSamples) - base) / 16_000
+            }
+            guard let v = try? await vectors(samples: slice, spans: spans), v.count == batch.count else { return [] }
+            w += zip(batch, v).map { st, vec in
+                WordVoiceCheck.GridWindow(center: Double(st + min(samples.count - st, Self.gridWindowSamples) / 2) / 16_000, vector: vec)
+            }
+            i += 8
+        }
+        return w.sorted { $0.center < $1.center }
+    }
+
+    /// Self-test: wait until the live voice grid has embedded all but the last `leaving` seconds of
+    /// what was fed (a person talking in real time; the grid keeps up as long as `voiceGridMsPerSecond`
+    /// stays well under 1000). Returns the ms waited.
+    func voiceGridCatchUp(leaving: Double, timeout: Double = 120) async -> Double {
+        let t0 = Date()
+        let target = max(0, liveAudio.count - Int(leaving * 16_000))
+        while grid.on, Date().timeIntervalSince(t0) < timeout {
+            let done = grid.inflight == nil && grid.next + Self.gridWindowSamples > liveAudio.count
+            let coveredTo = (grid.windows.last.map { Int($0.center * 16_000) + Self.gridWindowSamples / 2 }) ?? 0
+            if done || coveredTo >= target { break }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return Date().timeIntervalSince(t0) * 1000
+    }
+
+    /// Self-test: speaker-model time spent on the live grid so far, per second of audio fed.
+    var voiceGridMsPerSecond: Double {
+        let secs = Double(liveAudio.count) / 16_000
+        return secs > 0 ? grid.embedMs / secs : 0
+    }
+
+    /// One piece the model transcribed: its result and how its time maps back to the recording.
+    struct HeardPiece { var result: ASRResult; var map: WordVoiceCheck.SpeechMap }
+
+    /// Runs the word-level check over every piece (one decision for the whole take) and returns each
+    /// piece's text (unchanged when nothing was dropped) plus each piece's kept token timings.
+    private func applyWordCheck(_ pieces: [HeardPiece], request: WordVoiceCheck.Request, samples: [Float],
+                                grid gridTask: Task<[WordVoiceCheck.GridWindow], Never>)
+        async -> (texts: [String], timings: [[TokenTiming]?], report: WordVoiceCheck.Report) {
+        let t0 = Date()
+        let windows = await gridTask.value
+        var all: [WordVoiceCheck.TimedWord] = []
+        var perPiece: [[(word: Word, tokens: [Int])]] = []
+        for p in pieces {
+            let ws = Self.wordsWithTokens(p.result.tokenTimings ?? [])
+            perPiece.append(ws)
+            all += ws.map { WordVoiceCheck.TimedWord(start: p.map.raw($0.word.start), end: p.map.raw($0.word.end), text: $0.word.text) }
+        }
+        let (keep, rep) = await WordVoiceCheck.decide(words: all, grid: windows, request: request) { s, e in
+            let a = max(0, min(samples.count, Int(s * 16_000))), b = max(a, min(samples.count, Int(e * 16_000)))
+            guard b > a else { return nil }
+            return try? await self.vectors(samples: samples, spans: [Double(a) / 16_000..<Double(b) / 16_000]).first
+        }
+        var report = rep
+        var texts: [String] = []
+        var timings: [[TokenTiming]?] = []
+        var at = 0
+        for (p, ws) in zip(pieces, perPiece) {
+            let k = Array(keep[at..<(at + ws.count)])
+            at += ws.count
+            let text = p.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if k.allSatisfy({ $0 }) {
+                texts.append(text); timings.append(p.result.tokenTimings)
+                continue
+            }
+            texts.append(WordVoiceCheck.rebuild(ws.map { $0.word.text }, keep: k, original: text))
+            // Token timings of the kept words only (for the vocabulary helper).
+            let toks = p.result.tokenTimings ?? []
+            timings.append(zip(ws, k).filter { $0.1 }.flatMap { pair in pair.0.tokens.map { toks[$0] } })
+        }
+        report.addedMs = Date().timeIntervalSince(t0) * 1000
+        return (texts, timings, report)
     }
 
     /// Hold-to-talk audio -> text. Steps: VAD trim (mostly done live) -> Parakeet (one pass) ->
@@ -598,7 +752,8 @@ actor SpeechEngine {
     func dictate(samples rawSamples: [Float], live requestedLive: Bool = false, session: UUID? = nil,
                  asrOverride: AsrManager? = nil,
                  external: (@Sendable ([Float]) async throws -> String)? = nil,
-                 enrolledVoice: [[Float]]? = nil) async throws -> DictationTranscript {
+                 enrolledVoice: [[Float]]? = nil,
+                 wordCheck requestedCheck: WordVoiceCheck.Request? = nil) async throws -> DictationTranscript {
         var samples = rawSamples        // Tachys may end it 0.4 s after the last voice (below)
         let resolvedAsr = asrOverride ?? dictationAsr
         guard external != nil || resolvedAsr != nil else { throw EngineError.notReady }
@@ -611,6 +766,12 @@ actor SpeechEngine {
         }
         // Live state from a different recording must never be used for this one.
         let live = requestedLive && (session == nil || session == liveSession)
+        // 0.9.4: take this recording's voice grid now (a new press may reset it while we await).
+        // Whisper gives no word timings, so the word check only runs on Parakeet.
+        let wordCheck = external == nil && requestedCheck?.mode != .off ? requestedCheck : nil
+        var gridSnap: (have: [WordVoiceCheck.GridWindow], inflight: Task<[WordVoiceCheck.GridWindow], Never>?, next: Int) = ([], nil, 0)
+        if wordCheck != nil, live, grid.on { gridSnap = (grid.windows, grid.inflight, grid.next) }
+        if wordCheck != nil { grid.on = false; grid.inflight = nil }
         let audioSeconds = Double(samples.count) / 16_000
         let signpost = Perf.signposter.beginInterval("dictate")
         defer { Perf.signposter.endInterval("dictate", signpost) }
@@ -645,6 +806,12 @@ actor SpeechEngine {
             } else {
                 tachysMode = "full"
             }
+        }
+        // 0.9.4: the last grid windows are embedded while VAD + the speech model run.
+        var gridTask: Task<[WordVoiceCheck.GridWindow], Never>? = nil
+        if wordCheck != nil {
+            let snap = gridSnap, audio = samples
+            gridTask = Task { await self.gridComplete(have: snap.have, inflight: snap.inflight, next: snap.next, samples: audio) }
         }
         var speech = samples
         var vadMode = "skipped (short clip)"
@@ -701,24 +868,44 @@ actor SpeechEngine {
             let tail = Array(samples[tailStart...])
             let t1 = Date()
             var tailText = ""
-            let tailParts = parts.filter { $0.start + $0.audio.count > tailStart }.map { p -> [Float] in
-                p.start >= tailStart ? p.audio : Array(p.audio[(tailStart - p.start)...])
-            }.filter { !$0.isEmpty }
+            let tailRaw = parts.filter { $0.start + $0.audio.count > tailStart }.map { p -> (start: Int, audio: [Float]) in
+                p.start >= tailStart ? p : (start: tailStart, audio: Array(p.audio[(tailStart - p.start)...]))
+            }.filter { !$0.audio.isEmpty }
+            let tailParts = tailRaw.map { $0.audio }
+            var tailResult: ASRResult? = nil
+            var tailMap = WordVoiceCheck.SpeechMap(parts: [], gap: Self.glueGapSamples, offset: tailStart)
             if !tailParts.isEmpty {
-                tailText = try await Self.transcribeShort(dictationAsr, Self.glue(tailParts))
+                tailResult = try await Self.transcribeShortResult(dictationAsr, Self.glue(tailParts))
+                tailMap = WordVoiceCheck.SpeechMap(parts: tailRaw.map { (start: $0.start, count: $0.audio.count) }, gap: Self.glueGapSamples)
             } else if tail.count > 16_000 / 2 {
-                tailText = try await Self.transcribeShort(dictationAsr, tail)
+                tailResult = try await Self.transcribeShortResult(dictationAsr, tail)
             }
-            var texts: [String] = []
-            for e in early { texts.append(try await e.task.value) }
-            texts.append(tailText)
+            var pieces: [HeardPiece] = []
+            for e in early {
+                pieces.append(HeardPiece(result: try await e.task.value,
+                                         map: WordVoiceCheck.SpeechMap(parts: [], gap: Self.glueGapSamples, offset: e.begin)))
+            }
+            if let tailResult { pieces.append(HeardPiece(result: tailResult, map: tailMap)) }
+            tailText = tailResult?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var texts = pieces.map { $0.result.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if tailResult == nil { texts.append(tailText) }
             liveVadCancel()
+            var voiceReport: WordVoiceCheck.Report? = nil
+            if let wc = wordCheck, let gridTask {
+                var req = wc
+                req.noisy = wc.noisy || (RoomNoise.estimate(samples)?.isLoud ?? false)
+                let out = await applyWordCheck(pieces, request: req, samples: samples, grid: gridTask)
+                texts = out.texts
+                voiceReport = out.report
+                vadMode += " + word voice check"
+            }
             let text = TextCleanup.joinChunks(texts)
             let asrSeconds = Date().timeIntervalSince(t1)
             Perf.log.info("dictate (incremental): \(early.count) early parts, tail \(Double(tail.count) / 16_000, format: .fixed(precision: 1))s, after release \(asrSeconds * 1000, format: .fixed(precision: 0))ms")
             return DictationTranscript(text: text, audioSeconds: audioSeconds, speechSeconds: Double(speechSamples) / 16_000,
                                        vadSeconds: 0, asrSeconds: asrSeconds,
-                                       vadMode: "incremental (\(early.count) early + tail, joined)")
+                                       vadMode: "incremental (\(early.count) early + tail, joined)" + (voiceReport == nil ? "" : " + word voice check"),
+                                       voiceCheck: voiceReport)
         }
         // Normal case: ONE pass over the whole utterance, so the model has the context on both
         // sides of every pause (0.4 stitched separately transcribed pieces → stray capitals).
@@ -760,12 +947,31 @@ actor SpeechEngine {
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let asrSeconds = Date().timeIntervalSince(t1)
 
+        // 2c) 0.9.4: word-level voice check on the finished words (WordVoiceCheck.swift).
+        var boostText = result.text
+        var boostTimings = result.tokenTimings
+        var voiceReport: WordVoiceCheck.Report? = nil
+        if let wc = wordCheck, let gridTask {
+            var req = wc
+            req.noisy = wc.noisy || (RoomNoise.estimate(samples)?.isLoud ?? false)
+            let map = WordVoiceCheck.SpeechMap(parts: parts.map { (start: $0.start, count: $0.audio.count) }, gap: Self.glueGapSamples)
+            let out = await applyWordCheck([HeardPiece(result: result, map: map)], request: req, samples: samples, grid: gridTask)
+            voiceReport = out.report
+            if out.report.dropped > 0 {
+                text = out.texts[0]
+                boostText = text
+                boostTimings = out.timings[0]
+            }
+            vadMode += " + word voice check"
+            Perf.log.info("word voice check: \(out.report.summary, privacy: .public), \(out.report.addedMs, format: .fixed(precision: 0))ms after the model")
+        }
+
         // 3) Vocabulary helper: check the user's terms against the audio (optional, ~100 MB model).
         var boostSeconds = 0.0
         var replaced: [String] = []
-        if let boost = vocabularyBoost, Vocabulary.acousticBoost, let timings = result.tokenTimings, !timings.isEmpty {
+        if !text.isEmpty, let boost = vocabularyBoost, Vocabulary.acousticBoost, let timings = boostTimings, !timings.isEmpty {
             let t2 = Date()
-            if let out = await boost.rescore(text: result.text, tokenTimings: timings, audioSamples: speech), out.wasModified {
+            if let out = await boost.rescore(text: boostText, tokenTimings: timings, audioSamples: speech), out.wasModified {
                 // Keep only swaps that can't turn an everyday word into a term ("cute" → "CAD").
                 let swaps = out.replacements.filter(\.shouldReplace).map { (from: $0.originalWord, to: $0.replacementWord ?? "") }
                 let guarded = Vocabulary.guardAcoustic(original: text,
@@ -781,7 +987,8 @@ actor SpeechEngine {
         return DictationTranscript(text: text, audioSeconds: audioSeconds,
                                    speechSeconds: Double(speech.count) / 16_000,
                                    vadSeconds: vadSeconds, asrSeconds: asrSeconds, vadMode: vadMode,
-                                   boostSeconds: boostSeconds, boostReplacements: replaced, tachys: tachysMode)
+                                   boostSeconds: boostSeconds, boostReplacements: replaced, tachys: tachysMode,
+                                   voiceCheck: voiceReport)
     }
 
     /// The voice benchmark's "one full-utterance pass": the whole clip, no voice detector, no
@@ -1340,6 +1547,21 @@ actor SpeechEngine {
         }
         // Most talkative first.
         return clusters.sorted { $0.talkSeconds > $1.talkSeconds }
+    }
+
+    /// `words(from:)` plus which tokens made each word (0.9.4 word-level voice check).
+    static func wordsWithTokens(_ tokens: [TokenTiming]) -> [(word: Word, tokens: [Int])] {
+        var out: [(word: Word, tokens: [Int])] = []
+        for (i, tok) in tokens.enumerated() where !tok.token.isEmpty {
+            if tok.token.hasPrefix(" ") || out.isEmpty {
+                out.append((Word(start: tok.startTime, end: tok.endTime, text: tok.token.trimmingCharacters(in: .whitespaces)), [i]))
+            } else {
+                out[out.count - 1].word.text += tok.token
+                out[out.count - 1].word.end = tok.endTime
+                out[out.count - 1].tokens.append(i)
+            }
+        }
+        return out.filter { !$0.word.text.isEmpty }
     }
 
     /// Parakeet gives word *pieces* ("▁robot", "ics"). A piece starting with a space starts a new word.
