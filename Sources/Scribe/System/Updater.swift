@@ -9,7 +9,8 @@
 //     shows which models (if any) would change. Usually: none, so an update is ~15 MB.
 //     After the new app starts, ModelStore downloads only files whose hash changed.
 //
-// Install: unzip → check the new app's code signature and version → a tiny shell script
+// Install: unzip → check the new app's code signature (signed by the same certificate as this
+// build, see checkSigner) and version → a tiny shell script
 // waits for Scribe to quit, swaps the app in place, and reopens it.
 //
 // 0.5: automatic — checks at launch and every 6 h, downloads + verifies (SHA-256, code signature,
@@ -214,6 +215,15 @@ final class Updater: ObservableObject {
                 // 0.7.5: macOS keeps Microphone/Accessibility only if the new build has the SAME
                 // designated requirement (same certificate). Log both so a reset is explainable.
                 let newID = Permissions.codeIdentity(of: newApp), curID = Permissions.codeIdentity()
+                // Refuse an update signed by anyone else (see checkSigner below).
+                do {
+                    Self.log("staged \(r.version): " + (try Self.checkSigner(of: newApp, runningRequirement: curID.designatedRequirement)))
+                } catch {
+                    Self.log("REFUSED \(r.version): not signed by this build's certificate; new => \(newID.designatedRequirement ?? "none"); running => \(curID.designatedRequirement ?? "none")")
+                    AppLog.log("update \(r.version) refused: different signer")
+                    try? FileManager.default.removeItem(at: work)
+                    throw error
+                }
                 let same = newID.designatedRequirement != nil && newID.designatedRequirement == curID.designatedRequirement
                 Self.log("staged \(r.version): signature \(same ? "same as this build (permissions carry over)" : "DIFFERENT (macOS will ask for permissions again)"); new => \(newID.designatedRequirement ?? "none"); running => \(curID.designatedRequirement ?? "none")")
                 AppLog.log("update \(r.version) staged; same signature: \(same)")
@@ -406,7 +416,44 @@ final class Updater: ObservableObject {
         }
     }
 
-    private static func run(_ tool: String, _ args: [String]) throws {
+    // MARK: Who signed the update
+    //
+    // The SHA-256 comes from the same release as the zip, so it only proves the download wasn't
+    // damaged, not who made it. This check does: when this build is signed with Scribe's stable
+    // certificate, the new app must satisfy this build's designated requirement (same identifier,
+    // same certificate). codesign checks that cryptographically (-R). Before, a different signer
+    // was only written to the log and installed anyway.
+    // An ad-hoc build (or one with no readable signature) has nothing stable to compare with, so
+    // it keeps the old behavior; otherwise it could never move to a certificate-signed build.
+
+    enum IdentityPolicy: Equatable {
+        /// This build has the stable certificate: the update must satisfy this requirement.
+        case mustMatch(String)
+        /// Nothing stable to compare with (the reason is logged).
+        case unpinned(String)
+    }
+
+    nonisolated static func identityPolicy(runningRequirement dr: String?) -> IdentityPolicy {
+        guard let dr, !dr.isEmpty else { return .unpinned("this build has no readable signature") }
+        if dr.contains("cdhash") { return .unpinned("this build is ad-hoc signed") }
+        guard dr.contains("certificate leaf") else { return .unpinned("this build isn't signed with the stable certificate") }
+        return .mustMatch(dr)
+    }
+
+    /// Throws when `newApp` isn't signed like the running build. Returns a line for the log.
+    nonisolated static func checkSigner(of newApp: URL, runningRequirement: String?) throws -> String {
+        switch identityPolicy(runningRequirement: runningRequirement) {
+        case .unpinned(let why):
+            return "signer not checked: \(why)"
+        case .mustMatch(let dr):
+            // "-R=<text>": the leading "=" tells codesign the requirement is text, not a file.
+            do { try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=" + dr, newApp.path]) }
+            catch { throw UpdateError.message("This update isn't signed by Scribe's certificate, so it wasn't installed.") }
+            return "signer matches this build's certificate"
+        }
+    }
+
+    nonisolated private static func run(_ tool: String, _ args: [String]) throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args

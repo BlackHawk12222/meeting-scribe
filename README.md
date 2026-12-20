@@ -101,7 +101,8 @@ Updates come from this repo's own releases (the repo is public): the app reads
 
 **Settings → General → “Update automatically”** (on by default): Scribe checks when it opens and every 6 hours,
 downloads **only `Scribe.zip`** (~15 MB, never the models) in the background, checks its **SHA-256**
-(`Scribe.zip.sha256` in the release), its code signature and its version, then shows a small **“Update ready —
+(`Scribe.zip.sha256` in the release), its code signature (it must be signed by the same certificate as the
+Scribe you're running, or it isn't installed) and its version, then shows a small **“Update ready —
 Restart”** row in the menu bar panel. It installs when you press Restart or the next time Scribe quits. It never
 restarts by itself, and the Restart button is disabled while a meeting records or you dictate. Each release also
 carries `components.json` (the model manifest); models download again only if a hash in it changed.

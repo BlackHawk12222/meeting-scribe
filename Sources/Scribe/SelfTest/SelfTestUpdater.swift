@@ -70,8 +70,68 @@ extension SelfTest {
               bad == 1 && still == "new" && fm.fileExists(atPath: marker.path), "exit \(bad)")
         try? fm.removeItem(at: tmp)
 
+        // Who signed the update.
+        let signer = updaterSignerTest()
+        check("update signer: certificate builds refuse other signers", signer.1.isEmpty, signer.1.joined(separator: "; "))
+
         let failed = checks.filter { ($0["pass"] as? Bool) != true }.count
         return ["checks": checks, "failed": failed, "running_from": running,
                 "running_translocated": Updater.isTranslocated(running), "sectranslocate_symbol": symbol]
+    }
+}
+
+// Who signed an update (Updater.checkSigner). No network: it checks the running app itself, and
+// a copy of it re-signed ad-hoc (what someone without Scribe's certificate could make).
+//  • the rule: certificate build → must match; ad-hoc / no signature → not pinned
+//  • the running app passes its own check
+//  • the ad-hoc copy is refused
+// The last two need a certificate-signed build (CI with the signing secrets); an ad-hoc build
+// reports them as skipped instead of passing them.
+extension SelfTest {
+    static func updaterSignerTest() -> ([String: Any], [String]) {
+        var fail: [String] = []
+        var out: [String: Any] = [:]
+        let leaf = "identifier \"com.blackhawk12222.Scribe\" and certificate leaf = H\"0123456789abcdef0123456789abcdef01234567\""
+        if Updater.identityPolicy(runningRequirement: leaf) != .mustMatch(leaf) { fail.append("signer: certificate build should require a match") }
+        if case .mustMatch = Updater.identityPolicy(runningRequirement: "cdhash H\"abc\"") { fail.append("signer: ad-hoc build should not pin") }
+        if case .mustMatch = Updater.identityPolicy(runningRequirement: nil) { fail.append("signer: unsigned build should not pin") }
+        if case .mustMatch = Updater.identityPolicy(runningRequirement: "") { fail.append("signer: empty requirement should not pin") }
+
+        let running = Permissions.codeIdentity().designatedRequirement
+        out["running_requirement"] = running ?? "none"
+        guard case .mustMatch = Updater.identityPolicy(runningRequirement: running) else {
+            out["real_signer_check"] = "skipped: this build isn't signed with the stable certificate"
+            log("updater signer: real check skipped (not a certificate build)")
+            return (out, fail)
+        }
+        do {
+            out["self"] = try Updater.checkSigner(of: Bundle.main.bundleURL, runningRequirement: running)
+        } catch { fail.append("signer: the running app failed its own check: \(error.localizedDescription)") }
+
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("signer-test-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+        let copy = tmp.appendingPathComponent("Scribe.app")
+        func tool(_ path: String, _ args: [String]) -> Int32 {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: path)
+            p.arguments = args
+            do { try p.run() } catch { return -1 }
+            p.waitUntilExit()
+            return p.terminationStatus
+        }
+        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let copied = tool("/usr/bin/ditto", [Bundle.main.bundleURL.path, copy.path])
+        let resigned = copied == 0 ? tool("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", copy.path]) : -1
+        if copied != 0 || resigned != 0 {
+            fail.append("signer: couldn't make the ad-hoc copy (ditto \(copied), codesign \(resigned))")
+        } else {
+            let refused: Bool
+            do { _ = try Updater.checkSigner(of: copy, runningRequirement: running); refused = false } catch { refused = true }
+            out["adhoc_copy_refused"] = refused
+            if !refused { fail.append("signer: an ad-hoc re-signed copy was accepted as an update") }
+        }
+        log("updater signer: \(fail.isEmpty ? "PASS" : "FAIL \(fail)")")
+        return (out, fail)
     }
 }

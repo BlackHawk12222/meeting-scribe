@@ -113,6 +113,11 @@ enum SelfTest072 {
         out["v094"] = a094.0
         failures += a094.1
         SelfTest.mark("v094 done")
+        // Updater: refuse an update that isn't signed by this build's certificate.
+        let signer = SelfTest.updaterSignerTest()
+        out["updater_signer"] = signer.0
+        failures += signer.1
+        SelfTest.mark("updater signer done")
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }
