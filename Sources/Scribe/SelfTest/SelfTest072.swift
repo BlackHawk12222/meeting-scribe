@@ -43,6 +43,10 @@ enum SelfTest072 {
         let rec = await MainActor.run { SelfTest.storeRecoveryTest() }
         out["store_recovery"] = rec.0; failures += rec.1
         SelfTest.mark("store recovery done")
+        // Names of people you named join the dictation word list.
+        let pw = SelfTest.personalWordsTest()
+        out["personal_words"] = pw.0; failures += pw.1
+        SelfTest.mark("personal words done")
         // 0.7.3: "Name voices" editor (range assign, voiceprint learning, Vocabulary, Space key).
         let ve = await MainActor.run { SelfTest073.voiceEditorCheck() }
         out["voice_editor"] = ve.0; failures += ve.1

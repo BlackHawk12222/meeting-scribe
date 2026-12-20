@@ -260,6 +260,7 @@ struct DictationSettingsTab: View {
     @AppStorage(DictationStyle.key) private var style = DictationStyle.natural.rawValue
     /// 0.7.6: "Boost my words" (Engine/Learning.swift, WordBoost). On by default.
     @AppStorage(WordBoost.key) private var boostWords = true
+    @AppStorage(Vocabulary.peopleNamesKey) private var peopleNames = true
     /// 0.7.5: which microphone Scribe opens (MicDevices).
     @AppStorage(MicDevices.settingKey) private var micDevice = "auto"
     @State private var mics: [MicDevice] = MicDevices.inputs()
@@ -349,6 +350,8 @@ struct DictationSettingsTab: View {
             SettingsCard(title: "Your words",
                          footer: "Fixes close misses of the words in Settings › Vocabulary right after Scribe hears you, by how they sound and how they're spelled: “superbase” → Supabase, “swift ui” → SwiftUI. It never changes an everyday English word.") {
                 ToggleRow(title: "Boost my words", detail: "Spell your Vocabulary words your way, even when they're misheard a little", isOn: $boostWords)
+                NightDivider()
+                ToggleRow(title: "Names of people I named", detail: "Spell the names from People the way you typed them", isOn: $peopleNames)
             }
             SettingsCard(title: "Clean-up (Natural style)") {
                 ToggleRow(title: "Clean up filler words", detail: "Removes “um”, “uh” and false starts", isOn: $removeFillers)

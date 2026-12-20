@@ -76,7 +76,44 @@ enum Vocabulary {
     static let decodeBiasKey = "vocabularyDecodeBias"
     static var decodeBias: Bool { UserDefaults.standard.object(forKey: decodeBiasKey) as? Bool ?? true }
 
-    static var terms: [VocabularyTerm] { terms(from: words) }
+    static var terms: [VocabularyTerm] { terms(from: words + (usePeopleNames ? personalNames : [])) }
+
+    // MARK: Names from People (personal word list)
+    //
+    // The names of people you named (People, Name voices) join the word list automatically, so
+    // "priya" comes out "Priya" and a close miss of a long name is fixed like any Vocabulary word.
+    // They are NOT written into your list (Settings › Vocabulary stays yours); Store keeps this in
+    // step with People. A name that is also an everyday word ("Will", "Grace", "Mark") gets the
+    // same care as "Notion": the text pass leaves it alone in normal sentences.
+
+    static let peopleNamesKey = "vocabularyPeopleNames"
+    static var usePeopleNames: Bool { UserDefaults.standard.object(forKey: peopleNamesKey) as? Bool ?? true }
+
+    private static let namesLock = NSLock()
+    nonisolated(unsafe) private static var _personalNames: [String] = []
+    static var personalNames: [String] {
+        namesLock.lock(); defer { namesLock.unlock() }
+        return _personalNames
+    }
+
+    /// Each capitalized word of 3+ letters in a person's name ("Priya", "O'Neill"), once.
+    static func names(fromPeople people: [String]) -> [String] {
+        var seen = Set<String>(), out: [String] = []
+        for full in people {
+            for part in full.split(whereSeparator: { $0 == " " || $0 == "-" }) {
+                let w = String(part).trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "'")))
+                guard w.count >= 3, let f = w.first, f.isUppercase, w.allSatisfy({ $0.isLetter || $0 == "'" }),
+                      seen.insert(w.lowercased()).inserted else { continue }
+                out.append(w)
+            }
+        }
+        return out
+    }
+
+    static func setPersonalNames(fromPeople people: [String]) {
+        let n = names(fromPeople: people)
+        namesLock.lock(); _personalNames = n; namesLock.unlock()
+    }
 
     static func terms(from list: [String]) -> [VocabularyTerm] {
         var seen = Set<String>()
@@ -84,7 +121,8 @@ enum Vocabulary {
             let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, seen.insert(t.lowercased()).inserted else { return nil }
             return VocabularyTerm(text: t, aliases: builtInAliases[t] ?? [],
-                                  commonWord: commonWords.contains(t.lowercased()))
+                                  commonWord: commonWords.contains(t.lowercased())
+                                      || (personalNames.contains(t) && CommonWords.contains(t)))
         }
     }
 

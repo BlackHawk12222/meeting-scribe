@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       selftest:
-        description: "Self-test suite: targeted (what changed), quick, full, noisy, or none"
+        description: "Self-test suite: targeted (what changed), quick, full, noisy, scoreboard, or none"
         default: "none"
       runner:
         description: "Runner image (macos-26 can compile the Icon Composer app icon)"
@@ -246,6 +246,12 @@ jobs:
           python3 -m json.tool selftest.json
           sysctl -n machdep.cpu.brand_string >> selftest-machine.txt; sysctl -n hw.memsize >> selftest-machine.txt
           sw_vers >> selftest-machine.txt; xcodebuild -version >> selftest-machine.txt
+      - name: Scoreboard table (job summary + scoreboard.md)
+        if: always() && env.SCRIBE_SUITE == 'scoreboard'
+        run: |
+          sed -n '/SCOREBOARD_MD_BEGIN/,/SCOREBOARD_MD_END/p' selftest.out | sed '1d;$d' > scoreboard.md || true
+          { echo "## Scoreboard"; echo; cat scoreboard.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat scoreboard.md
       - name: Crash reports (if the self-test crashed)
         if: failure()
         run: |
@@ -275,6 +281,7 @@ jobs:
             selftest.json
             selftest.out
             selftest-machine.txt
+            scoreboard.md
             assetinfo.json
             Scribe*.ips
           if-no-files-found: ignore

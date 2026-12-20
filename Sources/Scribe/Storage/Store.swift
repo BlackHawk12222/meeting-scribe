@@ -11,7 +11,10 @@ import AppKit
 @MainActor
 final class Store: ObservableObject {
     @Published var meetings: [Meeting] = []
-    @Published var people: [Person] = []
+    @Published var people: [Person] = [] {
+        // Names of people you named join the dictation word list (Vocabulary.personalNames).
+        didSet { Vocabulary.setPersonalNames(fromPeople: people.map(\.name)) }
+    }
     /// 0.9.2: voices to fold into Background in every meeting (Store+Background.swift).
     @Published var ignoredVoices: [IgnoredVoice] = []
     @Published var engineStatus: String = "Starting…"

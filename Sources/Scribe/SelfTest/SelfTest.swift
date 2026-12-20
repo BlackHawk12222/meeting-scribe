@@ -391,6 +391,15 @@ enum SelfTest {
                 print("SELFTEST_JSON:" + String(data: data, encoding: .utf8)!)
                 return (t["pass"] as? Bool) == true ? 0 : 1
             }
+            // Scoreboard: one labelled table of word error, names and speed per release (Scoreboard.swift).
+            // Report only. Runs alone.
+            if suite == "scoreboard" {
+                log("scoreboard suite")
+                report["scoreboard"] = await Scoreboard.run()
+                let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+                print("SELFTEST_JSON:" + String(data: data, encoding: .utf8)!)
+                return 0
+            }
             // Noisy-room suite (0.6): VAD + diarization on AMI mixed with crowd noise. Runs alone.
             if suite == "noisy" {
                 log("noisy-room suite")
