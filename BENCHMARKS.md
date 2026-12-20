@@ -1,6 +1,5 @@
 # Benchmarks — what was actually measured
 
-
 Rule: every number says where it was measured. **Nothing here was measured on a real Mac yet.**
 Three places numbers come from:
 - **Sandbox** = Hark's Linux box (aarch64, 2 vCPU, no Apple hardware, no Xcode). ONNX models on CPU.
