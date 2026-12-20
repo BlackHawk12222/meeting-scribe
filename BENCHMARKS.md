@@ -1,5 +1,13 @@
 # Benchmarks — what was actually measured
 
+
+Rule: every number says where it was measured. **Nothing here was measured on a real Mac yet.**
+Three places numbers come from:
+- **Sandbox** = Hark's Linux box (aarch64, 2 vCPU, no Apple hardware, no Xcode). ONNX models on CPU.
+- **Runner** = GitHub Actions `macos-15` runner: `Apple M1 (Virtual)`, 3 cores, 7 GB RAM, macOS 15.8.2,
+  Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
+- **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
+
 ## Scoreboard (one table per release)
 
 `--suite scoreboard` (Sources/Scribe/SelfTest/Scoreboard.swift) runs the real dictation path over
@@ -12,14 +20,6 @@ fine-tuned Scribe model (training/README.md). Run it with:
     gh workflow run build.yml --ref <branch> -f selftest=scoreboard
 
 Numbers: none recorded yet. Paste each run's table here with its run id and date.
-
-
-Rule: every number says where it was measured. **Nothing here was measured on a real Mac yet.**
-Three places numbers come from:
-- **Sandbox** = Hark's Linux box (aarch64, 2 vCPU, no Apple hardware, no Xcode). ONNX models on CPU.
-- **Runner** = GitHub Actions `macos-15` runner: `Apple M1 (Virtual)`, 3 cores, 7 GB RAM, macOS 15.8.2,
-  Xcode 26.3 / macOS 26.2 SDK. A virtual Mac with no (or limited) Neural Engine/GPU — speeds are a floor.
-- **Expected on a real Mac** = FluidAudio's own published numbers (M4 Pro / M5 Pro). Not verified by us.
 
 
 ## 0.9.2 model updates (GitHub Actions macOS runner = virtual Mac, no Neural Engine; run 49039615853)
