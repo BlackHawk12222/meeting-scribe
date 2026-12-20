@@ -1,5 +1,19 @@
 # Benchmarks — what was actually measured
 
+## Scoreboard (one table per release)
+
+`--suite scoreboard` (Sources/Scribe/SelfTest/Scoreboard.swift) runs the real dictation path over
+fixed clips and prints one table: word error on LibriSpeech test-clean (model output and final
+text), the same clips in crowd noise at 10 and 5 dB (synthetic), names and app words spoken by a
+macOS `say` voice with and without names from People (synthetic), and release-to-text speed
+(runner: a floor, not a real Mac). `--asr-dir` adds a column for a candidate model, such as a
+fine-tuned Scribe model (training/README.md). Run it with:
+
+    gh workflow run build.yml --ref <branch> -f selftest=scoreboard
+
+Numbers: none recorded yet. Paste each run's table here with its run id and date.
+
+
 Rule: every number says where it was measured. **Nothing here was measured on a real Mac yet.**
 Three places numbers come from:
 - **Sandbox** = Hark's Linux box (aarch64, 2 vCPU, no Apple hardware, no Xcode). ONNX models on CPU.

@@ -1,0 +1,7 @@
+# For prepare_data.py, finetune.py and eval_nemo.py on a Linux machine with an NVIDIA GPU.
+# Pin these to the exact versions of the first run that works, so later runs repeat it.
+nemo_toolkit[asr]
+lightning
+omegaconf
+jiwer
+numpy
