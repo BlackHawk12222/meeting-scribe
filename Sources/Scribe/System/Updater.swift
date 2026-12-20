@@ -221,6 +221,8 @@ final class Updater: ObservableObject {
                 } catch {
                     Self.log("REFUSED \(r.version): not signed by this build's certificate; new => \(newID.designatedRequirement ?? "none"); running => \(curID.designatedRequirement ?? "none")")
                     AppLog.log("update \(r.version) refused: different signer")
+                    // Don't fetch the same refused build again every 6 h (Check for Updates… still can).
+                    UserDefaults.standard.set(r.version, forKey: Self.failedVersionKey)
                     try? FileManager.default.removeItem(at: work)
                     throw error
                 }
