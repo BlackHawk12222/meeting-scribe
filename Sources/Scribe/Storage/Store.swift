@@ -766,8 +766,12 @@ final class Store: ObservableObject {
         for track in meetings[i].assignedMicTracks ?? [] {
             if let url = inputURL(track.fileName) { try? FileManager.default.removeItem(at: url) }
         }
-        try? FileManager.default.removeItem(at: audioURL(for: meetings[i]))
-        try? FileManager.default.removeItem(at: CallSplit.sidecarURL(for: audioURL(for: meetings[i])))
+        // Only a file inside Audio/: an empty or odd name in a damaged meetings.json must never
+        // point the delete at the Audio folder itself (every recording) or outside it.
+        if let audio = inputURL(meetings[i].audioFileName) {
+            try? FileManager.default.removeItem(at: audio)
+            try? FileManager.default.removeItem(at: CallSplit.sidecarURL(for: audio))
+        }
         meetings.remove(at: i)
         save()
     }

@@ -7,6 +7,7 @@
 //   whole file bad  → nothing loads, the original bytes are kept, saving doesn't destroy them
 //   voices          → the same for voices.json (trained voices)
 //   clean file      → no backup made
+//   delete          → a meeting with an empty audio name can't delete the Audio folder
 
 import Foundation
 
@@ -69,6 +70,16 @@ extension SelfTest {
         let v = Store(folder: tmp)
         if !v.people.isEmpty { fail.append("store: broken voice entry loaded") }
         if backups("voices").count != 1 { fail.append("store: voices.json wasn't backed up") }
+
+        // Deleting a meeting whose audio name is empty must not delete the Audio folder.
+        let d = Store(folder: tmp)
+        let keep = d.audioFolder.appendingPathComponent("other.wav")
+        try? Data([1, 2, 3]).write(to: keep)
+        let odd = d.addMeeting(audioURL: tmp.appendingPathComponent("x.wav"), duration: 5, title: "Odd")
+        if let i = d.index(of: odd.id) { d.meetings[i].audioFileName = "" }
+        d.deleteMeeting(odd.id)
+        r["empty_audio_name_delete_kept_folder"] = fm.fileExists(atPath: keep.path)
+        if !fm.fileExists(atPath: keep.path) { fail.append("store: deleting a meeting with no audio name removed other recordings") }
 
         log("store recovery: \(fail.isEmpty ? "PASS" : "FAIL \(fail)")")
         return (r, fail)
