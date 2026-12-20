@@ -75,24 +75,19 @@ final class Store: ObservableObject {
         Self.flushSaves()            // 0.8.4: a save still being written lands before we read
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        var meetingsReadable = !FileManager.default.fileExists(atPath: meetingsURL.path)
-        if let d = try? Data(contentsOf: meetingsURL), let m = try? dec.decode([Meeting].self, from: d) {
+        // A list that can't be read in full is copied aside first (see readList), so the next
+        // save never overwrites the only copy of someone's meetings or voices.
+        let m: (items: [Meeting]?, complete: Bool) = Self.readList(meetingsURL, dec)
+        if let m = m.items {
             // A meeting that was mid-processing when the app quit gets retried.
             meetings = m.map { var x = $0; if x.status == .processing { x.status = .recorded }; return x }
-            meetingsReadable = true
         }
         // 0.8.5: a recording cut off by a crash comes back as a meeting (only when the list itself
         // was read fine, so a damaged list never turns every old file into a "new" meeting).
-        if meetingsReadable { recoverUnfinishedRecordings() }
-        if let d = try? Data(contentsOf: voicesURL), let p = try? dec.decode([Person].self, from: d) {
-            people = p
-        }
-        if let d = try? Data(contentsOf: dictationsURL), let x = try? dec.decode([DictationEntry].self, from: d) {
-            dictations = x
-        }
-        if let d = try? Data(contentsOf: ignoredVoicesURL), let x = try? dec.decode([IgnoredVoice].self, from: d) {
-            ignoredVoices = x
-        }
+        if m.complete { recoverUnfinishedRecordings() }
+        if let p: [Person] = Self.readList(voicesURL, dec).items { people = p }
+        if let x: [DictationEntry] = Self.readList(dictationsURL, dec).items { dictations = x }
+        if let x: [IgnoredVoice] = Self.readList(ignoredVoicesURL, dec).items { ignoredVoices = x }
         loadDictationLedger()
         loadProfile()
     }
@@ -111,13 +106,58 @@ final class Store: ObservableObject {
             guard serial.isLatest(ticket) else { return }
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
-            try? enc.encode(m).write(to: urls.0, options: .atomic)
-            try? enc.encode(p).write(to: urls.1, options: .atomic)
-            try? enc.encode(d).write(to: urls.2, options: .atomic)
+            Self.write(m, to: urls.0, enc)
+            Self.write(p, to: urls.1, enc)
+            Self.write(d, to: urls.2, enc)
             if !iv.isEmpty || FileManager.default.fileExists(atPath: urls.3.path) {
-                try? enc.encode(iv).write(to: urls.3, options: .atomic)
+                Self.write(iv, to: urls.3, enc)
             }
         }
+    }
+
+    /// One list to disk. A failed write (disk full, no permission) used to vanish in `try?`;
+    /// now it goes to ~/Library/Logs/Scribe/scribe.log with the file name and the reason.
+    nonisolated private static func write<T: Encodable>(_ list: [T], to url: URL, _ enc: JSONEncoder) {
+        do { try enc.encode(list).write(to: url, options: .atomic) }
+        catch { AppLog.log("SAVE FAILED \(url.lastPathComponent): \(error.localizedDescription)") }
+    }
+
+    /// Reads one saved list, keeping every entry that still decodes.
+    ///  • no file → (nil, complete: true): first launch, nothing to keep.
+    ///  • every entry read → (all, true).
+    ///  • some entries (or the whole file) unreadable → the file is COPIED to
+    ///    "<name>.unreadable-<time>.json" next to it, then (what could be read, false).
+    /// Before, one bad entry made the whole list empty, and the next save wrote that empty list
+    /// over the file: every meeting, voice or dictation in it was gone.
+    nonisolated static func readList<T: Decodable>(_ url: URL, _ dec: JSONDecoder) -> (items: [T]?, complete: Bool) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return (nil, true) }
+        var kept: [T] = []
+        var dropped = 0
+        var whole = false
+        if let data = try? Data(contentsOf: url), let rows = try? dec.decode([Lossy<T>].self, from: data) {
+            kept = rows.compactMap(\.value)
+            dropped = rows.count - kept.count
+        } else {
+            whole = true
+        }
+        if !whole && dropped == 0 { return (kept, true) }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let backup = url.deletingPathExtension().appendingPathExtension("unreadable-\(stamp)-\(UUID().uuidString.prefix(4)).json")
+        do {
+            try fm.copyItem(at: url, to: backup)
+            AppLog.log("LOAD \(url.lastPathComponent): \(whole ? "couldn't read the file" : "\(dropped) of \(kept.count + dropped) entries couldn't be read"); original kept as \(backup.lastPathComponent)")
+        } catch {
+            // A copy needs free space; a rename doesn't. Move the original aside instead, so the
+            // next save writes a new file and never replaces the old one.
+            do {
+                try fm.moveItem(at: url, to: backup)
+                AppLog.log("LOAD \(url.lastPathComponent): copy failed (\(error.localizedDescription)); original moved to \(backup.lastPathComponent)")
+            } catch let moveError {
+                AppLog.log("LOAD \(url.lastPathComponent): couldn't back up the unreadable file (\(moveError.localizedDescription))")
+            }
+        }
+        return (kept, false)
     }
 
     nonisolated static let saveQueue = DispatchQueue(label: "com.blackhawk12222.Scribe.save", qos: .utility)
@@ -786,4 +826,10 @@ final class SaveSerial: @unchecked Sendable {
     private var latest = 0
     func next() -> Int { lock.lock(); defer { lock.unlock() }; latest += 1; return latest }
     func isLatest(_ n: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return n == latest }
+}
+
+/// Decodes one entry of a saved list, or nil if that entry is damaged, so the rest still load.
+struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }

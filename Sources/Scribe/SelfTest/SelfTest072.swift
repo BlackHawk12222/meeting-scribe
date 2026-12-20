@@ -39,6 +39,10 @@ enum SelfTest072 {
         let ren = await MainActor.run { renameCheck() }
         out["rename"] = ren.0; failures += ren.1
         SelfTest.mark("rename done")
+        // A damaged meetings.json / voices.json is backed up and never overwritten by an empty list.
+        let rec = await MainActor.run { SelfTest.storeRecoveryTest() }
+        out["store_recovery"] = rec.0; failures += rec.1
+        SelfTest.mark("store recovery done")
         // 0.7.3: "Name voices" editor (range assign, voiceprint learning, Vocabulary, Space key).
         let ve = await MainActor.run { SelfTest073.voiceEditorCheck() }
         out["voice_editor"] = ve.0; failures += ve.1
