@@ -18,7 +18,27 @@ fine-tuned Scribe model (training/README.md). Run it with:
 
     gh workflow run build.yml --ref <branch> -f selftest=scoreboard
 
-Numbers: none recorded yet. Paste each run's table here with its run id and date.
+First run: 2026-12-20, run 50582180011, commit d32db85, GitHub Actions `macos-26` runner (virtual Mac, no
+Neural Engine). All rows runner; names rows synthetic (say voice Samantha); noisy rows synthetic mixes.
+
+| Group | Measure | Parakeet v2 (shipping) | Measured on |
+| --- | --- | --- | --- |
+| Clean speech | Word error, model output | 1.46 % | runner; 40 LibriSpeech test-clean clips |
+| Clean speech | Word error, final text | 1.46 % | runner; same clips, after fix-ups and clean-up |
+| Noisy room | Word error at 10 dB | 0.78 % | runner; synthetic mix, first 20 clips + crowd noise |
+| Noisy room | Word error at 5 dB | 2.59 % | runner; synthetic mix, first 20 clips + crowd noise |
+| Names and app words | Spelled right, word list only | 9 of 10 | runner; synthetic, say voice Samantha |
+| Names and app words | Spelled right, with names from People | 9 of 10 | runner; synthetic, say voice Samantha |
+| Speed | Release to text, median | 270 ms | runner (no Neural Engine): a floor, not a real Mac |
+| Speed | Release to text, 95th percentile | 483 ms | runner (no Neural Engine): a floor, not a real Mac |
+| Accents | Word error | not measured yet | needs accented clips in Tests/ |
+| Meetings | Who spoke when | not measured yet | full suite measures speakers |
+
+Reading it:
+- The noisy rows use only the first 20 clips and clean uses all 40, so this run's clean and noisy numbers don't
+  compare. Later runs add "Word error, no noise (same 20 clips)" to fix that.
+- Names from People made no difference here: the one miss, "Priya" heard as "Pridaya", isn't fixed because
+  near-miss repair only applies to names of 6+ letters. Short names need a sound-based match (open item).
 
 
 ## 0.9.2 model updates (GitHub Actions macOS runner = virtual Mac, no Neural Engine; run 49039615853)

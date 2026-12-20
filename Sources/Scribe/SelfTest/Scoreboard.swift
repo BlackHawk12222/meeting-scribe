@@ -89,8 +89,9 @@ enum Scoreboard {
 
             // Clean speech + speed.
             var eRaw = 0, eFinal = 0, words = 0
+            var e20 = 0, w20 = 0        // the 20 clips the noisy rows use, so clean and noisy compare
             var times: [Double] = []
-            for (f, s) in clips {
+            for (ci, (f, s)) in clips.enumerated() {
                 let t0 = Date()
                 guard let r = try? await Dictation.run(samples: s, useAI: false, removeFillers: true, asrOverride: m) else { continue }
                 times.append(Date().timeIntervalSince(t0) * 1000)
@@ -98,7 +99,9 @@ enum Scoreboard {
                 let (er, n) = SelfTest.editCount(ref: ref, hyp: r.transcript.text)
                 let (ef, _) = SelfTest.editCount(ref: ref, hyp: r.text)
                 eRaw += er; eFinal += ef; words += n
+                if ci < 20 { e20 += ef; w20 += n }
             }
+            columns[i].cells["clean_20"] = pct(Double(e20) / Double(max(w20, 1)))
             let wRaw = Double(eRaw) / Double(max(words, 1)), wFinal = Double(eFinal) / Double(max(words, 1))
             columns[i].cells["clean_raw"] = pct(wRaw)
             columns[i].cells["clean_final"] = pct(wFinal)
@@ -204,6 +207,7 @@ enum Scoreboard {
             row("Clean speech", "Word error, final text", "clean_final", "runner; same clips, after fix-ups and clean-up"),
         ]
         if hasNoise {
+            lines.append(row("Noisy room", "Word error, no noise (same 20 clips)", "clean_20", "runner; the 20 clips the noisy rows use"))
             lines.append(row("Noisy room", "Word error at 10 dB", "noisy_10", "runner; synthetic mix, 20 clips + crowd noise"))
             lines.append(row("Noisy room", "Word error at 5 dB", "noisy_5", "runner; synthetic mix, 20 clips + crowd noise"))
         }
