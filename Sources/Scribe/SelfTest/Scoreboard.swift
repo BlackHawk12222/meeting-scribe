@@ -102,13 +102,13 @@ enum Scoreboard {
             let wRaw = Double(eRaw) / Double(max(words, 1)), wFinal = Double(eFinal) / Double(max(words, 1))
             columns[i].cells["clean_raw"] = pct(wRaw)
             columns[i].cells["clean_final"] = pct(wFinal)
-            columns[i].data["clean"] = ["clips": clips.count, "words": words, "wer_model_output": wRaw, "wer_final": wFinal]
+            columns[i].data["clean"] = ["clips": clips.count, "words": words, "wer_model_output": wRaw, "wer_final": wFinal] as [String: Any]
             let sorted = times.sorted()
             if !sorted.isEmpty {
                 let med = sorted[sorted.count / 2], p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
                 columns[i].cells["speed_median"] = "\(Int(med.rounded())) ms"
                 columns[i].cells["speed_p95"] = "\(Int(p95.rounded())) ms"
-                columns[i].data["speed_ms"] = ["median": med, "p95": p95, "clips": sorted.count]
+                columns[i].data["speed_ms"] = ["median": med, "p95": p95, "clips": sorted.count] as [String: Any]
             }
 
             // Noisy rooms (synthetic mix).
