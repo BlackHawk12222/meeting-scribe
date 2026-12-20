@@ -77,7 +77,7 @@ final class Store: ObservableObject {
         dec.dateDecodingStrategy = .iso8601
         // A list that can't be read in full is copied aside first (see readList), so the next
         // save never overwrites the only copy of someone's meetings or voices.
-        let m: (items: [Meeting]?, complete: Bool) = Self.readList(meetingsURL, dec)
+        let m = Self.readList(meetingsURL, dec, as: Meeting.self)
         if let m = m.items {
             // A meeting that was mid-processing when the app quit gets retried.
             meetings = m.map { var x = $0; if x.status == .processing { x.status = .recorded }; return x }
@@ -85,9 +85,9 @@ final class Store: ObservableObject {
         // 0.8.5: a recording cut off by a crash comes back as a meeting (only when the list itself
         // was read fine, so a damaged list never turns every old file into a "new" meeting).
         if m.complete { recoverUnfinishedRecordings() }
-        if let p: [Person] = Self.readList(voicesURL, dec).items { people = p }
-        if let x: [DictationEntry] = Self.readList(dictationsURL, dec).items { dictations = x }
-        if let x: [IgnoredVoice] = Self.readList(ignoredVoicesURL, dec).items { ignoredVoices = x }
+        if let p = Self.readList(voicesURL, dec, as: Person.self).items { people = p }
+        if let x = Self.readList(dictationsURL, dec, as: DictationEntry.self).items { dictations = x }
+        if let x = Self.readList(ignoredVoicesURL, dec, as: IgnoredVoice.self).items { ignoredVoices = x }
         loadDictationLedger()
         loadProfile()
     }
@@ -129,7 +129,7 @@ final class Store: ObservableObject {
     ///    "<name>.unreadable-<time>.json" next to it, then (what could be read, false).
     /// Before, one bad entry made the whole list empty, and the next save wrote that empty list
     /// over the file: every meeting, voice or dictation in it was gone.
-    nonisolated static func readList<T: Decodable>(_ url: URL, _ dec: JSONDecoder) -> (items: [T]?, complete: Bool) {
+    nonisolated static func readList<T: Decodable>(_ url: URL, _ dec: JSONDecoder, as: T.Type) -> (items: [T]?, complete: Bool) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return (nil, true) }
         var kept: [T] = []
