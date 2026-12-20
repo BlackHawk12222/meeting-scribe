@@ -8,7 +8,8 @@ A free, native macOS app (SwiftUI, Apple Silicon, macOS 14+, **macOS 15+ recomme
 2. **Meeting notes**: record a meeting, get a transcript with who-said-what (it learns voices), a summary, key
    points and action items with owners. Search across every meeting.
 
-No account, no cloud, nothing uploaded. Models download once (~490 MB), then it works offline.
+No account needed and nothing uploaded: audio, meetings and transcripts stay on your Mac. Models download once
+(~490 MB), then it works offline. An account with end-to-end encrypted sync of settings is optional (see Accounts).
 
 **Look (0.7.2):** "Night Sky" in dark mode (matte near-black, one lavender accent) and its own "Daylight" design in
 light mode (paper-white, soft shadows, softer lavender). Compact, Mac-sized text and controls. Every color, size
@@ -20,7 +21,7 @@ level bars and a timer; you choose where it sits (Settings › Dictation › Ove
 1. Download `Scribe.zip` (or `Scribe.dmg`) from Releases. Unzip, drag **Scribe** into **Applications**.
 2. First launch: double-click Scribe (macOS says it can't check it), then System Settings → Privacy & Security →
    scroll down → **Open Anyway** → Open. (On macOS 15+ the old right-click → Open trick no longer works.) Needed
-   because the app is ad-hoc signed, not notarized. Updates installed from inside Scribe don't need this again.
+   because the app is signed with a self-signed certificate, not notarized by Apple. Updates installed from inside Scribe don't need this again.
 3. The welcome window opens with a glowing ring around its edge. **The models start downloading right away**
    (dictation first, then the speaker models) and the ring fills as they come in; the bottom line shows the
    model, MB, speed and time left. While it downloads you flip through cards (← →, swipe, or the arrows):
@@ -111,7 +112,8 @@ carries `components.json` (the model manifest); models download again only if a 
 `components.json`). No extra token or mirror repo is needed.
 
 ## Signing (keeps Accessibility across updates)
-Builds are **ad-hoc signed** by default. macOS then identifies Scribe by the exact build, so after every update the
+Release builds from CI are signed with a **stable self-signed certificate** (below). A build without that certificate
+(for example a local build) is **ad-hoc signed**. macOS then identifies Scribe by the exact build, so after every update the
 Accessibility switch can look on while macOS no longer trusts it → remove Scribe (–) and add it again (+). With a
 **stable self-signed certificate**, every build has the same identity and macOS keeps the permission.
 
@@ -176,7 +178,7 @@ voice**. Audio is only held in memory while a clip is checked.
 
 ## Accounts (optional, 0.7.3.2, Account/)
 
-Scribe works fully signed out. An account (email + 6-digit code, no password) backs up and syncs
+Scribe works fully signed out. An account (email sign-in, no password; with Supabase's default email this is a link, see "sign-in link" above) backs up and syncs
 your Dictionary, Vocabulary, learned fixes, Styles and settings across Macs, restores them after a
 reinstall or on a new Mac, and will later unlock Scribe Pro. People and voice profiles sync only if
 you turn them on (voiceprints are biometric data). Everything is **end-to-end encrypted on the Mac**
