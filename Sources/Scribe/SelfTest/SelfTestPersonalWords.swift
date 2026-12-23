@@ -5,6 +5,8 @@
 //   • "priya" in dictated text comes out "Priya"
 //   • a name that is also an everyday word ("Will") does not change "I will go"
 //   • the Settings switch off → names are not used
+//   • short names misspelled by the speech model are fixed ("Pridaya" → "Priya", scoreboard
+//     run 50582180011), but real words ("pride", "prior") and a tie between two names are not
 
 import Foundation
 
@@ -33,7 +35,33 @@ extension SelfTest {
         r["will"] = will
         if will.contains("Will") { fail.append("personal words: everyday word \"will\" was capitalized: \(will)") }
 
+        // Short names: close spellings that aren't real words become the name.
+        Vocabulary.setPersonalNames(fromPeople: ["Priya Shah", "Kenji Sato", "Kenzo Ito"])
+        let shortCases: [(String, String)] = [
+            ("share it with Pridaya.", "share it with Priya."),
+            ("ask Pria first", "ask Priya first"),
+            ("I take pride in it", "I take pride in it"),       // real word
+            ("the prior plan", "the prior plan"),               // real word
+            ("Kenjo said yes", "Kenjo said yes"),               // as close to Kenji as to Kenzo
+            ("ask Kenjii today", "ask Kenji today"),
+        ]
+        var shortOut: [String] = []
+        for (heard, want) in shortCases {
+            let got = Vocabulary.apply(heard, terms: Vocabulary.terms)
+            shortOut.append(got)
+            if got != want { fail.append("personal words: short name \"\(heard)\" → \"\(got)\", wanted \"\(want)\"") }
+        }
+        r["short_names"] = shortOut
+        Vocabulary.setPersonalNames(fromPeople: [])
+        let noPeople = Vocabulary.apply("share it with Pridaya.", terms: Vocabulary.terms)
+        r["short_no_people"] = noPeople
+        if noPeople.contains("Priya") { fail.append("personal words: \"Priya\" inserted with no such person") }
+        Vocabulary.setPersonalNames(fromPeople: ["Priya Shah", "Will Turner"])
+
         defaults.set(false, forKey: Vocabulary.peopleNamesKey)
+        if Vocabulary.apply("share it with Pridaya.", terms: Vocabulary.terms).contains("Priya") {
+            fail.append("personal words: short name fixed with the switch off")
+        }
         if Vocabulary.terms.contains(where: { $0.text == "Priya" }) { fail.append("personal words: names still used with the switch off") }
 
         log("personal words: \(fail.isEmpty ? "PASS" : "FAIL \(fail)")")

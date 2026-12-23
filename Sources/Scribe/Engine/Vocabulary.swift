@@ -36,6 +36,8 @@ struct VocabularyTerm: Hashable, Sendable {
     var aliases: [String] = []
     /// Also an everyday English word: don't capitalize after an article ("the notion").
     var commonWord = false
+    /// A name from People (personalNames): short ones get their own close-spelling repair.
+    var personName = false
 }
 
 enum Vocabulary {
@@ -120,9 +122,10 @@ enum Vocabulary {
         return list.compactMap { raw in
             let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty, seen.insert(t.lowercased()).inserted else { return nil }
+            let person = personalNames.contains(t)
             return VocabularyTerm(text: t, aliases: builtInAliases[t] ?? [],
-                                  commonWord: commonWords.contains(t.lowercased())
-                                      || (personalNames.contains(t) && CommonWords.contains(t)))
+                                  commonWord: commonWords.contains(t.lowercased()) || (person && CommonWords.contains(t)),
+                                  personName: person)
         }
     }
 
@@ -240,23 +243,27 @@ enum Vocabulary {
 
     static func fuzzy(_ text: String, terms: [VocabularyTerm]) -> String {
         let candidates = terms.filter { !$0.text.contains(" ") && $0.text.count >= 6 && $0.text.allSatisfy(\.isLetter) }
-        guard !candidates.isEmpty else { return text }
+        let shortNames = shortNameCandidates(terms)
+        guard !candidates.isEmpty || !shortNames.isEmpty else { return text }
         let dict = englishWords()
         guard !dict.isEmpty else { return text }           // no word list: no guessing
         var out = ""
         var word = ""
         func flush() {
             defer { word = "" }
-            guard word.count >= 5 else { out += word; return }
+            guard word.count >= 3 else { out += word; return }
             let lw = word.lowercased()
-            if dict.contains(lw) || candidates.contains(where: { $0.text == word }) { out += word; return }
-            for t in candidates {
-                let lt = t.text.lowercased()
-                // Same word in another case is the exact pass's job (it knows "the notion" rules).
-                guard lt != lw, lt.first == lw.first, abs(lt.count - lw.count) <= 2 else { continue }
-                let maxD = lt.count >= 9 ? 2 : 1
-                if editDistance(lw, lt, limit: maxD) <= maxD { out += t.text; return }
+            if candidates.contains(where: { $0.text == word }) || shortNames.contains(where: { $0.text == word }) { out += word; return }
+            if word.count >= 5 && !dict.contains(lw) {
+                for t in candidates {
+                    let lt = t.text.lowercased()
+                    // Same word in another case is the exact pass's job (it knows "the notion" rules).
+                    guard lt != lw, lt.first == lw.first, abs(lt.count - lw.count) <= 2 else { continue }
+                    let maxD = lt.count >= 9 ? 2 : 1
+                    if editDistance(lw, lt, limit: maxD) <= maxD { out += t.text; return }
+                }
             }
+            if !shortNames.isEmpty, let n = shortNameMatch(word, names: shortNames, dict: dict) { out += n; return }
             out += word
         }
         for ch in text {
@@ -264,6 +271,43 @@ enum Vocabulary {
         }
         flush()
         return out
+    }
+
+    // MARK: - Short names from People
+    //
+    // The long-term repair above skips words under 5 letters and needs 6+ letter terms, so a short
+    // name the speech model misspells stays wrong (scoreboard run 50582180011: "Priya" heard as
+    // "Pridaya"). Names from People of 3 to 5 letters get their own repair, by spelling, strict on
+    // purpose because a short name is close to many words:
+    //  • the heard word is NOT a real English word (word list + inflections) or an everyday word
+    //  • same first letter, length from one shorter to two longer than the name
+    //  • at most 1 letter off for a 3-4 letter name, 2 for a 5-letter name
+    //  • exactly one name is closest: two names equally close → nothing changes
+    // It compares spellings, not sounds: a name the model spells with a different first letter
+    // ("Shavon" for Siobhan) is not caught.
+
+    static func shortNameCandidates(_ terms: [VocabularyTerm]) -> [VocabularyTerm] {
+        terms.filter { $0.personName && (3...5).contains($0.text.count) && $0.text.allSatisfy(\.isLetter) }
+    }
+
+    static func shortNameMatch(_ heard: String, names: [VocabularyTerm], dict: Set<String>) -> String? {
+        let lw = heard.lowercased()
+        guard heard.count >= 3, !isEnglishWord(heard, dict: dict), !CommonWords.contains(lw) else { return nil }
+        var best: (d: Int, name: String)?
+        var tie = false
+        for t in names {
+            let ln = t.text.lowercased()
+            guard ln != lw, ln.first == lw.first, lw.count >= ln.count - 1, lw.count <= ln.count + 2 else { continue }
+            let limit = ln.count >= 5 ? 2 : 1
+            let d = editDistance(lw, ln, limit: limit)
+            guard d <= limit else { continue }
+            if let b = best {
+                if d < b.d { best = (d, t.text); tie = false } else if d == b.d && b.name != t.text { tie = true }
+            } else {
+                best = (d, t.text)
+            }
+        }
+        return tie ? nil : best?.name
     }
 
     // MARK: - Guard for the acoustic helper
