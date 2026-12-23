@@ -49,6 +49,10 @@ struct DictationTiming: Sendable {
     var tachys: String
     /// The 150 ms tail wait was skipped (already quiet).
     var quiet: Bool
+    /// Dictation.AIOutcome: whether the AI clean-up's text was used, or the wait was for nothing.
+    var ai = "na"
+    /// How long before the text stage Apple Intelligence was started (nil = not started early).
+    var aiHeadStartMs: Double?
 
     // Parts of the text and paste stages, in ms (nil = didn't happen).
     var parts: [(name: String, ms: Double?)] = []
@@ -79,6 +83,7 @@ struct DictationTiming: Sendable {
             ("hold", Self.ms(pressed, released)),
             ("audio_s", String(format: "%.1f", audioSeconds)),
             ("tachys", tachys), ("quiet", quiet ? "yes" : "no"),
+            ("ai", ai), ("ai_head_start", aiHeadStartMs.map { String(Int($0.rounded())) } ?? "na"),
             ("release_text", Self.ms(released, textReady)),
             ("text_sent", sent.map { Self.ms(textReady, $0) } ?? "na"),
             ("sent_inserted", landed), ("via", how),

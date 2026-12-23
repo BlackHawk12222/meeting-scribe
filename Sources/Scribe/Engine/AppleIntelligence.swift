@@ -50,14 +50,37 @@ enum AppleIntelligence {
         #endif
     }
 
+    /// A session made ahead of time, for one request. Starting the model is the slow part when it
+    /// hasn't run for a while, so a dictation does it while you are still talking.
+    final class Prepared: @unchecked Sendable {
+        /// The LanguageModelSession (Any: the type needs macOS 26). Set once, before anyone reads it.
+        fileprivate let session: Any
+        fileprivate init(session: Any) { self.session = session }
+    }
+
+    /// Loads the model and reads `instructions` (and the fixed start of the prompt) now, without
+    /// waiting for it. nil when the model isn't available. Call it off the main thread.
+    static func prepare(instructions: String, promptPrefix: String) -> Prepared? {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            guard isAvailable else { return nil }
+            let session = LanguageModelSession(instructions: instructions)
+            session.prewarm(promptPrefix: FoundationModels.Prompt(promptPrefix))
+            return Prepared(session: session)
+        }
+        #endif
+        return nil
+    }
+
     /// Ask the model for plain text. Returns nil if it isn't available or fails
-    /// (callers always have a non-AI fallback).
-    static func respond(instructions: String, prompt: String) async -> String? {
+    /// (callers always have a non-AI fallback). `prepared` must come from `prepare` with the same
+    /// instructions, and is good for one request.
+    static func respond(instructions: String, prompt: String, prepared: Prepared? = nil) async -> String? {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             guard isAvailable else { return nil }
             do {
-                let session = LanguageModelSession(instructions: instructions)
+                let session = (prepared?.session as? LanguageModelSession) ?? LanguageModelSession(instructions: instructions)
                 // Greedy = always pick the most likely word, so the same input gives the same output.
                 let response = try await session.respond(to: prompt, options: GenerationOptions(sampling: .greedy))
                 return response.content
