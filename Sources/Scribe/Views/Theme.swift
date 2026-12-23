@@ -1,9 +1,9 @@
 // Theme.swift
-// Scribe 0.7 "Night Sky": the window looks like the app icon. Matte near-black surfaces
-// (warm paper in light mode), one lavender accent, Manrope type, flat cards with a 1 px
-// border and a 1 px inner top highlight. No blur and no Liquid Glass anywhere.
-// Two shapes from the icon carry the system: the capsule bar (Brand/CapsuleBars.swift) and
-// the four-point sparkle (Brand/Sparkle.swift). Tokens follow design-v07/DESIGN.md.
+// Scribe 0.7.3 "Poster" (docs/DESIGN.md): flat white or near-black pages, hairline borders, one
+// black primary button, the system font, and color only in the big poster tiles
+// (Brand/Poster.swift). No gradients, no glow, no shadows on cards, no blur or Liquid Glass.
+// The icon's capsule bar (Brand/CapsuleBars.swift) is the one shape taken from the app icon.
+// The enum is still called Night, after the 0.7 "Night Sky" look it started as.
 //
 // Older names (Brand.*, Warm.*, scribeCard, scribeButton, scribeCanvas) are kept as thin
 // aliases onto the Night tokens so every screen picks up the new look from this one file.
@@ -52,11 +52,9 @@ extension NSColor {
     }
 }
 
-/// THE design system (0.7.2). Every color, size, space, radius, shadow and animation the app
+/// THE design system (0.7.3 "Poster"). Every color, size, space, radius, shadow and animation the app
 /// uses comes from here; docs/DESIGN.md lists the same values in plain words.
-///  • Dark = "Night Sky": matte near-black, lavender accent, a 1 px top highlight on cards.
-///  • Light = "Daylight" (new in 0.7.2, its own design, not dark with the backgrounds swapped):
-///    cool paper-white surfaces, soft shadows instead of glow, softer lavender, no dots in the sky.
+/// Each color has a light and a dark value; the tiles and the dictation capsule keep one for both.
 enum Night {
     // MARK: Color (light, dark): 0.7.3 "Poster" (docs/DESIGN.md)
     // Flat white / near-black, hairline borders, no gradients, no glow. Color lives in the big
@@ -180,7 +178,7 @@ enum Night {
     }
 }
 
-// MARK: - Type (Manrope, bundled; SIL OFL 1.1)
+// MARK: - Type (the system font; Manrope is bundled but no longer used)
 
 enum ScribeFonts {
     private static var cache: [String: NSFont] = [:]
@@ -234,8 +232,8 @@ enum ScribeFonts {
 }
 
 extension Font {
-    /// Manrope at `size` pt and `weight` (200–800). Falls back to the system font.
-    /// 0.7.3 "Poster": the system font (SF Pro, Inter-like) at `size` pt and `weight` (200–800).
+    /// 0.7.3 "Poster": the system font (SF Pro) at `size` pt. `weight` (200–800) picks the nearest
+    /// system weight (`systemWeight`): 420 = regular, 500 = medium, 560 and 600 = semibold, 650 = bold.
     /// Manrope stays bundled for older builds' screenshots but is no longer used.
     static func scribe(_ size: CGFloat, _ weight: CGFloat = 500) -> Font {
         .system(size: size, weight: ScribeFonts.systemWeight(weight))
@@ -307,14 +305,14 @@ enum Warm {
     static let surface = Night.surface
     static let well = Night.well
     static let hairline = Night.line
-    /// 0.6's warm accent; in Night Sky every accent is the lavender one.
+    /// 0.6's warm accent; now the same as `Night.accent`.
     static let honey = Night.accent
     static let shadow = Color.black.opacity(0.0)
 }
 
 // MARK: - Cards, canvas, buttons
 
-/// A flat Night card background: surface fill, 1 px border, 1 px inner top highlight.
+/// A flat card background: surface fill and a 1 px hairline.
 struct NightCardBackground: View {
     var radius: CGFloat = Night.rCard
     var fill: Color = Night.surface
@@ -329,7 +327,7 @@ struct NightCardBackground: View {
 }
 
 extension View {
-    /// A Night card: surface, 18 radius, 1 px border + inner highlight, padding.
+    /// A card: surface, radius 8 (`rCard`), 1 px hairline, padding.
     func nightCard(radius: CGFloat = Night.rCard, padding: CGFloat = Night.cardPadding, fill: Color = Night.surface) -> some View {
         self.padding(padding)
             .background(NightCardBackground(radius: radius, fill: fill))
@@ -349,7 +347,7 @@ extension View {
         .overlay(shape.strokeBorder(Night.line2, lineWidth: 1))
     }
 
-    /// Primary (accent gradient) or secondary (raised) button.
+    /// Primary (black, near-white in dark) or secondary (raised) button.
     func scribeButton(prominent: Bool = false) -> some View {
         self.buttonStyle(NightButtonStyle(kind: prominent ? .primary : .secondary))
     }
@@ -363,8 +361,8 @@ extension View {
     }
 }
 
-/// Buttons: Primary (accent gradient, onAccent text, white top edge), Secondary (raised + line2),
-/// Ghost (text2 only), Danger (secondary with the live color). 36 tall, 12 radius.
+/// Buttons: Primary (`primary` fill, onPrimary text), Secondary (raised + line2),
+/// Ghost (text2 only), Danger (secondary with the live color). 28 tall, radius 6.
 struct NightButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, ghost, danger }
     var kind: Kind = .secondary
@@ -533,7 +531,7 @@ enum MenuBarGlyph {
 
 // MARK: - Page header, block heading, empty state
 
-/// A page header: Display title + meta on one line, trailing controls right-aligned. 72 tall.
+/// A page header: Display title + meta on one line, trailing controls right-aligned. 52 tall.
 struct PageHeader<Trailing: View>: View {
     var title: String
     var subtitle: String?
@@ -561,18 +559,17 @@ extension PageHeader where Trailing == EmptyView {
     }
 }
 
-/// A section label: a small sparkle + UPPERCASE text (11.5/700, +0.9 tracking).
+/// A section label: sentence case, 12.5 semibold, text2 unless given another color.
 struct SectionLabel: View {
     var title: String
     var color: Color = Night.text3
     var body: some View {
-        // Poster: sentence case, 12.5 semibold, secondary text. No sparkle.
         Text(title).font(.nightLabel).foregroundStyle(color == Night.text3 ? Night.text2 : color).lineLimit(1)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
-/// A block heading inside a page ("Summary", "Action items"): the sparkle label. The symbol
+/// A block heading inside a page ("Summary", "Action items"): a section label. The symbol
 /// argument is kept for older call sites.
 struct BlockHeading: View {
     var title: String
@@ -580,8 +577,8 @@ struct BlockHeading: View {
     var body: some View { SectionLabel(title: title) }
 }
 
-/// The empty state: one large sparkle (soft glow) over a row of dot-height idle bars, one
-/// Headline line, one Secondary line, then an optional primary action. Nothing else.
+/// The empty state: a symbol in a 44 pt hairline square, one Headline line, a short Secondary
+/// text, then an optional primary action. Nothing else.
 struct CozyEmptyState<Actions: View>: View {
     var symbol: String
     var title: String
@@ -619,8 +616,8 @@ extension CozyEmptyState where Actions == EmptyView {
     }
 }
 
-/// A sidebar / list item (Settings panes, any vertical list of places): 30 tall, sparkle on the
-/// selected one, hover tint, accentSoft when selected.
+/// A sidebar / list item (Settings panes, any vertical list of places): 34 tall, hover fill,
+/// `selected` fill when selected.
 struct NightSidebarItem: View {
     var title: String
     var symbol: String? = nil
@@ -651,7 +648,7 @@ struct NightSidebarItem: View {
     }
 }
 
-/// A list row container (meeting rows, dictation rows): row padding, 8 radius, hover + selected fill.
+/// A list row background: radius 6 (`rRow`), hover and selected fill.
 struct NightRowBackground: View {
     var selected: Bool
     var hover: Bool

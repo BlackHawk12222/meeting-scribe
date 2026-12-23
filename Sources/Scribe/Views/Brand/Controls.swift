@@ -1,13 +1,13 @@
 // Controls.swift
-// Night Sky controls: toggle, segmented control, text field, search field, keycap, picker,
-// tabs with the capsule underline, avatars and speaker chips. All flat, no system chrome.
+// Poster controls: toggle, segmented control, text field, search field, keycap, picker,
+// tabs with the capsule underline, avatars, record button, live chip and menu rows. All flat, no system chrome.
 
 import SwiftUI
 import AppKit
 
 // MARK: - Toggle
 
-/// 30×18 capsule (Night.switchSize). Off: line2 fill, text2 knob. On: horizontal accent gradient, white knob.
+/// 34×20 capsule (Night.switchSize), white knob. Off: line2 fill. On: accent fill.
 struct NightToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         NightToggleBody(configuration: configuration)
@@ -56,7 +56,7 @@ extension ToggleStyle where Self == NightToggleStyle {
 
 // MARK: - Segmented control
 
-/// Well track with a 3 pt inset; the selected segment is raised with a line2 ring. No accent.
+/// Surface track with a line2 border and a 2 pt inset; the selected segment has the `selected` fill.
 struct NightSegmented<Value: Hashable>: View {
     @Binding var selection: Value
     var options: [(value: Value, title: String)]
@@ -131,7 +131,7 @@ struct NightTabs<Value: Hashable>: View {
 
 // MARK: - Text fields
 
-/// Well fill + line2 border, 12 radius, 38 tall. Focus: accent border + 3 pt accentSoft halo.
+/// Well fill + line2 border, radius 6, 30 tall. Focus: accent border + 3 pt accentSoft halo.
 struct NightField: View {
     var placeholder: String
     @Binding var text: String
@@ -322,7 +322,7 @@ struct AvatarStack: View {
 
 // MARK: - Record button
 
-/// 64 pt accent circle with a mic glyph and a 6 pt accentSoft halo. Recording: a rounded-square
+/// 44 pt accent circle with a mic glyph and a 4 pt accentSoft halo. Recording: a rounded-square
 /// stop glyph.
 struct RecordButton: View {
     var recording: Bool
@@ -334,7 +334,7 @@ struct RecordButton: View {
             ZStack {
                 Circle().fill(recording ? Night.liveSoft : Night.accentSoft).frame(width: size + 8, height: size + 8)
                     .scaleEffect(hover ? 1.06 : 1)
-                // Recording = coral (the one "live" color), idle = lavender.
+                // Recording = `live` red, idle = accent.
                 Circle().fill(recording ? AnyShapeStyle(Night.live) : AnyShapeStyle(Night.gradient))
                     .frame(width: size, height: size)
                 if recording {

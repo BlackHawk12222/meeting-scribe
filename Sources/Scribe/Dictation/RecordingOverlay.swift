@@ -1,11 +1,11 @@
 // RecordingOverlay.swift
-// The small floating capsule shown while you dictate or record a meeting. 0.7 "Night Sky":
-// a 52 pt pill that is always the icon's dark tile (#1E1E22 → #09090B, 1 px white@9% edge),
-// whatever the theme, so it reads as a piece of the icon over any app. No material, no glass.
-//   • listening:    glowing sparkle → live wave (14 capsule bars) → "Listening" → timer
+// The small floating capsule shown while you dictate or record a meeting. 0.7.3 "Poster":
+// a 34 pt pill, radius 17, always flat black (#141416, 1 px white@12% edge, one soft shadow),
+// whatever the theme, so it reads the same over any app. No material, no glass.
+//   • listening:    red dot → live wave (15 capsule bars) → timer
 //   • meeting:      live dot + mini wave → "Meeting · mm:ss"
-//   • transcribing: dim flat bars + "Writing…"
-//   • done/failed:  an accent check (or a warning) + a short message, then it hides
+//   • transcribing: three pulsing dots + "Thinking"
+//   • done/failed:  a green check (or a red cross) + a short message, then it hides
 //
 // Where it appears: Settings › Dictation › Overlay position (bottom center by default, or
 // top center / any corner / the left or right edge), on the screen with the active window

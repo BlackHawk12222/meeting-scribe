@@ -1,7 +1,6 @@
 // Starfield.swift
-// A faint field of the icon's sparkles and dots behind every screen. Static and cheap: the star
-// list is seeded (the same sky every launch), drawn once per size in a Canvas, no animation loop.
-// Opacity 0.10–0.35; only the 2–3 biggest stars get the icon's soft glow.
+// The 0.7 "Night Sky" backdrop. Since 0.7.3 "Poster" it draws nothing (flat backgrounds) and stays
+// only so old call sites compile. SeededRandom below is still used, for the sample waves.
 
 import SwiftUI
 

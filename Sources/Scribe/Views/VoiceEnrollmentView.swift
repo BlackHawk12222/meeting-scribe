@@ -5,8 +5,8 @@
 // Flow: type a name → read 6 short lines, one at a time (≈ 30–45 s in total) → each clip is checked
 // (level, clipping, background noise, at least 4 s of speech) and must be redone if it fails →
 // Save puts one voice sample per clip into the voice library.
-// Look (0.7 "Night Sky"): built from Theme.swift tokens (Night.*, nightCard, NightButtonStyle,
-// NightField, CapsuleBars, SectionLabel) on the raised sheet surface with a faint starfield.
+// Look: built from Theme.swift tokens (Night.*, nightCard, NightButtonStyle,
+// NightField, CapsuleBars, SectionLabel) on the flat raised sheet surface.
 // Calm on purpose: one line on screen,
 // big readable text, a quiet hint for HOW to say it, a live level meter, and dots for progress.
 
