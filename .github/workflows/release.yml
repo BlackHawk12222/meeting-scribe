@@ -28,6 +28,10 @@ on:
         description: "Check everything but do not move main or publish"
         type: boolean
         default: true
+      tests_running:
+        description: "Publish run_id while its self-tests are still running (owner's call; every other check still applies)"
+        type: boolean
+        default: false
       runner:
         description: "Runner image (only codesign is needed; macos-26 has been picked up fastest)"
         default: "macos-26"
@@ -53,6 +57,7 @@ jobs:
           R: ${{ github.repository }}
           BRANCH: ${{ inputs.branch || github.ref_name }}
           RUN_ID: ${{ inputs.run_id }}
+          TESTS_RUNNING: ${{ inputs.tests_running && 'true' || 'false' }}
         run: |
           set -euo pipefail
           echo "RELEASE_T0=$(date +%s)" >> "$GITHUB_ENV"
@@ -75,7 +80,9 @@ jobs:
           fi
           J=$(gh api "repos/$R/actions/runs/$RUN")
           CONC=$(jq -r .conclusion <<<"$J"); WF=$(jq -r .path <<<"$J"); HREPO=$(jq -r .head_repository.full_name <<<"$J")
-          [ "$CONC" = success ] || { echo "::error::run $RUN concluded '$CONC', not success"; exit 1; }
+          if [ "$TESTS_RUNNING" = true ] && [ -n "$RUN_ID" ] && [ "$(jq -r .status <<<"$J")" = in_progress ]; then
+            echo "::warning::run $RUN is still testing; publishing anyway (tests_running=true)"
+          else [ "$CONC" = success ] || { echo "::error::run $RUN concluded '$CONC', not success"; exit 1; }; fi
           case "$WF" in .github/workflows/build.yml*) ;; *) echo "::error::run $RUN is $WF, not build.yml"; exit 1;; esac
           [ "$HREPO" = "$R" ] || { echo "::error::run $RUN was built from $HREPO (a fork)"; exit 1; }
           VERSION=$(gh api "repos/$R/contents/VERSION?ref=$SHA" -H 'Accept: application/vnd.github.raw' | tr -d ' \n')
