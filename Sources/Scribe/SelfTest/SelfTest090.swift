@@ -199,9 +199,28 @@ enum SelfTest090 {
         let launch = tail.split(separator: "\n").last(where: { $0.contains("TIMING launch→ready") }).map { String($0) }
         var f: [String] = []
         if !(line.hasPrefix("TIMING launch→ready 1834 ms (") && line.contains(AppLog.versionTag)) { f.append("Speed log: line format") }
+        // The per-dictation line (DictationTiming.swift), on made-up moments.
+        let p = Date(timeIntervalSince1970: 1_000)
+        func at(_ ms: Double) -> Date { p.addingTimeInterval(ms / 1000) }
+        var dt = DictationTiming(pressed: p, released: at(2_000), micStopRequested: at(2_150), micStopped: at(2_153),
+                                 feedDone: at(2_160), modelsReady: at(2_160), textReady: at(2_300), sent: at(2_350),
+                                 inserted: at(2_362), via: "clipboard-read", idle: 6, uptime: 60, modelsReadyAtPress: true,
+                                 pressToAudioMs: 71, audioSeconds: 2.1, tachys: "full", quiet: false,
+                                 parts: [("asr", 120), ("vocab", nil)], method: "pasted", app: "com.example.app")
+        let d = dt.detail
+        for want in ["kind=warm", "press_audio=71", "hold=2000", "release_text=300", "text_sent=50", "sent_inserted=12",
+                     "tail=150", "pipeline=140", "asr=120", "vocab=na", "tachys=full"] where !d.split(separator: " ").contains(Substring(want)) {
+            f.append("Dictation timing line: no \(want) in \(d)")
+        }
+        if abs(dt.headlineMs - 350) > 0.5 { f.append("Dictation timing: headline \(dt.headlineMs), wanted 350") }
+        dt.inserted = at(2_310)          // read before ⌘V = a clipboard manager, not the insertion
+        if !dt.detail.contains("sent_inserted=na via=read-before-paste") { f.append("Dictation timing: early clipboard read counted") }
+        if [nil, 5, 40, 95].map({ DictationTiming.kind(idle: $0).rawValue }) != ["first", "warm", "mid", "idle"] {
+            f.append("Dictation timing: kinds")
+        }
         // The self-test loads the dictation models in this process, so the launch line is there.
         if launch == nil { f.append("Speed log: no TIMING launch→ready line in scribe.log") }
-        return (["format_example": line, "launch_line_logged": launch ?? "none",
+        return (["format_example": line, "dictation_example": d, "launch_line_logged": launch ?? "none",
                  "note": "the numbers in these lines come from whatever Mac runs Scribe; the runner's are not a real Mac's"], f)
     }
 

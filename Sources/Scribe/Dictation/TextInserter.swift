@@ -33,11 +33,32 @@ struct PasteReport: Sendable, Equatable {
     var milliseconds: Int
     var verified: Bool?
     var date = Date()
+    /// Stage times for the TIMING dictation line (not kept in PasteLog).
+    var timing: PasteTiming?
 
     var line: String {
         let v = verified.map { $0 ? " · checked ✓" : " · not confirmed" } ?? ""
         return "\(method) → \(app) in \(milliseconds) ms\(v)"
     }
+}
+
+/// Where an insertion's time went (DictationTiming.swift). Measured only, never waited for.
+struct PasteTiming: Sendable, Equatable {
+    /// Bringing the app and its text box back.
+    var refocusMs: Double?
+    /// Typing straight into the text box, whether or not it worked.
+    var directMs: Double?
+    /// Saving the old clipboard + putting the text on it.
+    var clipboardMs: Double?
+    /// Waiting for modifier keys to come up, plus the fixed settle time after.
+    var modifiersMs: Double?
+    /// V went down (⌘V), or the Accessibility call began (direct typing).
+    var sentAt: Date?
+    /// Direct typing only: the text box was read back and holds the text.
+    var directDoneAt: Date?
+    /// ⌘V with clipboard restore on: when an app reads the text (known once `readWatch` ends).
+    var provider: PasteProvider?
+    var readWatch: Task<String, Never>?
 }
 
 @MainActor
@@ -105,8 +126,14 @@ enum TextInserter {
         let trusted = Permissions.accessibilityGranted
         var inFrontSeen: Bool?
         var pasteInfo: PasteInfo?
+        var timing = PasteTiming()
+        func timedRefocus() async -> Bool {
+            let t = Date()
+            defer { timing.refocusMs = Date().timeIntervalSince(t) * 1000 }
+            return await refocus(target)
+        }
         func report(_ o: Outcome, _ method: String, logMethod: String, verified: Bool? = nil) -> PasteReport {
-            let r = PasteReport(outcome: o, method: method, app: appName,
+            var r = PasteReport(outcome: o, method: method, app: appName,
                                 milliseconds: Int(Date().timeIntervalSince(t0) * 1000), verified: verified)
             log.info("paste method: \(method, privacy: .public) outcome=\(o.rawValue, privacy: .public) app=\(appName, privacy: .public) target=\(target?.summary ?? "none", privacy: .public) \(r.milliseconds)ms")
             let line = logLine(bundleID: bundle, method: logMethod, trusted: trusted,
@@ -122,6 +149,7 @@ enum TextInserter {
                 DispatchQueue.global(qos: .utility).async { AppLog.log(line) }
             }
             PasteLog.shared.last = r
+            r.timing = timing            // after PasteLog: it must not keep the dictated text alive
             return r
         }
 
@@ -133,13 +161,18 @@ enum TextInserter {
         case .skipSecureField:
             return report(.secureField, "not typed (password field)", logMethod: "none")
         case .typeDirectlyThenPaste:
-            let inFront = await refocus(target)
+            let inFront = await timedRefocus()
             inFrontSeen = inFront
-            if let el = target?.element, insertViaAccessibility(text, into: el) {
+            let directAt = Date()
+            let typed = target?.element.map { insertViaAccessibility(text, into: $0) } ?? false
+            timing.directMs = Date().timeIntervalSince(directAt) * 1000
+            if typed {
+                timing.sentAt = directAt
+                timing.directDoneAt = Date()
                 return report(.typedDirectly, "typed directly (Accessibility)", logMethod: "ax-insert", verified: true)
             }
         case .paste:
-            inFrontSeen = await refocus(target)
+            inFrontSeen = await timedRefocus()
         }
 
         // Clipboard + ⌘V.
@@ -148,6 +181,11 @@ enum TextInserter {
         let info = await paste(text, restoreClipboard: restoreClipboard,
                                pid: inFront ? nil : target?.pid, bundleID: bundle)
         pasteInfo = info
+        timing.clipboardMs = info.clipboardMs
+        timing.modifiersMs = info.modifiersMs
+        timing.sentAt = info.sentAt
+        timing.provider = info.provider
+        timing.readWatch = info.readWatch
         let viaPid = !inFront && target?.pid != nil
         guard info.outcome == .pasted else {
             return report(info.outcome, "copied (clipboard write failed)", logMethod: "clipboard-only")
@@ -198,6 +236,11 @@ enum TextInserter {
         /// 0.8.3: finishes when the clipboard decision is made; its value is the log tail
         /// ("read=812ms", "read=none kept=dictation", …).
         var readWatch: Task<String, Never>? = nil
+        // For PasteTiming.
+        var clipboardMs: Double? = nil
+        var modifiersMs: Double? = nil
+        var sentAt: Date? = nil
+        var provider: PasteProvider? = nil
     }
 
     /// Longest Scribe waits for the app to take the pasted text before deciding (0.8.3).
@@ -238,6 +281,7 @@ enum TextInserter {
     /// `pid`: send ⌘V straight to that process instead of the system event stream.
     static func paste(_ text: String, restoreClipboard: Bool, pid: pid_t? = nil,
                       bundleID: String? = nil) async -> PasteInfo {
+        let began = Date()
         let pb = NSPasteboard.general
         let saved = snapshot(pb)
         // 0.8.3: with "restore my clipboard" on, the text is PROMISED (PasteProvider) so Scribe
@@ -252,6 +296,7 @@ enum TextInserter {
         }
         guard put() else { return PasteInfo(outcome: .copiedOnly) }
         let ourChange = pb.changeCount
+        let clipboardMs = Date().timeIntervalSince(began) * 1000
 
         guard Permissions.accessibilityGranted else { return PasteInfo(outcome: .copiedOnly) }
 
@@ -265,6 +310,7 @@ enum TextInserter {
         }
         let waited = Int(Date().timeIntervalSince(waitStart) * 1000)
         try? await Task.sleep(nanoseconds: 30_000_000)
+        let modifiersMs = Date().timeIntervalSince(waitStart) * 1000
         // Still ours? (A clipboard manager or another app may have written in between.) Only the
         // change count is checked: reading our own promised text would count as the app's read.
         if pb.changeCount != ourChange {
@@ -272,7 +318,7 @@ enum TextInserter {
         }
         let pastedChange = pb.changeCount
         let pressed = Date()             // read= is measured from the ⌘V key going down
-        await pressCommandV(pid: pid)
+        let sentAt = await pressCommandV(pid: pid)
 
         var restoreMs: Int?
         var watch: Task<String, Never>?
@@ -321,7 +367,8 @@ enum TextInserter {
                 }
             }
         }
-        return PasteInfo(outcome: .pasted, modifierWaitMs: waited, restoreMs: restoreMs, readWatch: watch)
+        return PasteInfo(outcome: .pasted, modifierWaitMs: waited, restoreMs: restoreMs, readWatch: watch,
+                         clipboardMs: clipboardMs, modifiersMs: modifiersMs, sentAt: sentAt, provider: provider)
     }
 
     /// Copy every item, every format (text, images, files…) so it can be put back.
@@ -417,11 +464,16 @@ enum TextInserter {
     nonisolated static let leftCommandDeviceBit: UInt64 = 0x08
 
     /// Press ⌘V: to the system event stream (front app), or to one process.
-    static func pressCommandV(pid: pid_t? = nil) async {
-        for e in commandVEvents() {
+    /// Returns when V went down (the second event), for the TIMING line.
+    @discardableResult
+    static func pressCommandV(pid: pid_t? = nil) async -> Date? {
+        var vDown: Date?
+        for (i, e) in commandVEvents().enumerated() {
             if let pid { e.postToPid(pid) } else { e.post(tap: .cghidEventTap) }
+            if i == 1 { vDown = Date() }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+        return vDown
     }
 }
 

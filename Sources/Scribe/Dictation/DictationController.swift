@@ -131,6 +131,10 @@ final class DictationController: ObservableObject {
     private weak var recorder: Recorder?
     private var startedAt: Date?
     private var pressedAt: Date?
+    /// For the TIMING dictation line: the last press or finished dictation, and this press's facts.
+    private var lastActivityAt: Date?
+    private var pressIdle: Double?
+    private var pressModelsReady = false
     private var ticker: Timer?
     private var hideWork: DispatchWorkItem?
     /// Where the text goes: the app + text box in front when you started talking.
@@ -297,6 +301,9 @@ final class DictationController: ObservableObject {
         let eventDelay = hotkeys.takePressDelay()
         let pressed = Date().addingTimeInterval(-eventDelay)
         pressedAt = pressed
+        pressIdle = lastActivityAt.map { max(0, pressed.timeIntervalSince($0)) }
+        lastActivityAt = pressed
+        pressModelsReady = store?.engineReady == true
         // 0.8.2: capture first. The live voice detector's feed exists before the mic starts (the
         // stream buffers every slice until the detector runs, even while the models load), then
         // the mic starts on its own queue; everything else comes after.
@@ -384,6 +391,9 @@ final class DictationController: ObservableObject {
 
     func finish() {
         guard state == .listening else { return }
+        let keyUp = Date().addingTimeInterval(-hotkeys.releaseDelay)     // TIMING only
+        let keyDown = pressedAt ?? keyUp
+        let idleBefore = pressIdle, readyAtPress = pressModelsReady
         handsFree = false
         ticker?.invalidate()
         tape.stop()
@@ -401,7 +411,10 @@ final class DictationController: ObservableObject {
             // Tachys: skipped when you had already stopped talking (≥ 0.4 s of quiet at the end).
             let quiet = await SpeechEngine.shared.tachysQuietNow()
             if !quiet { try? await Task.sleep(nanoseconds: 150_000_000) }
+            let stopAt = Date()
             let samples = mic.stop()
+            let stoppedAt = Date()
+            let firstAudioMs = mic.pressToFirstAudioMs
             let consumer = stopLiveFeed(cancel: false)
             guard Double(samples.count) / 16_000 >= Self.minimumHold else {
                 await SpeechEngine.shared.liveVadCancel()
@@ -418,6 +431,7 @@ final class DictationController: ObservableObject {
                 return
             }
             await consumer?.value          // the live VAD has seen every slice (takes ~ms)
+            let feedDone = Date()
             // Models still loading (right after launch/update)? The audio is safe; wait for them.
             var waitedMs = 0.0
             if await !SpeechEngine.shared.isDictationReady {
@@ -427,6 +441,7 @@ final class DictationController: ObservableObject {
                 Perf.log.info("release: waited \(waitedMs, format: .fixed(precision: 0))ms for the models (ready: \(ok, privacy: .public))")
                 guard ok else { flash(.failed("Speech model didn't load")); return }
             }
+            let modelsReadyAt = Date()
             Perf.log.info("key release → mic stopped + live VAD caught up: \(Date().timeIntervalSince(released) * 1000, format: .fixed(precision: 0))ms")
             do {
                 // 0.7.3 Style (Natural / Polished / Exact) + Dictionary replacements: DictationStyle.swift.
@@ -441,8 +456,23 @@ final class DictationController: ObservableObject {
                     return
                 }
                 let text = finalText + (DictationSettings.trailingSpace ? " " : "")
+                let textReady = Date()
                 let paste = await TextInserter.insert(text, target: target, restoreClipboard: DictationSettings.restoreClipboard)
                 let outcome = paste.outcome
+                lastActivityAt = Date()
+                let pt = paste.timing
+                let t = r.transcript
+                logTiming(DictationTiming(
+                    pressed: keyDown, released: keyUp, micStopRequested: stopAt, micStopped: stoppedAt,
+                    feedDone: feedDone, modelsReady: modelsReadyAt, textReady: textReady, sent: pt?.sentAt,
+                    idle: idleBefore, uptime: keyDown.timeIntervalSince(TachysEngine.processStart),
+                    modelsReadyAtPress: readyAtPress, pressToAudioMs: firstAudioMs,
+                    audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet,
+                    parts: [("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
+                            ("voice_check", t.voiceCheck?.addedMs), ("vocab", t.boostSeconds * 1000),
+                            ("cleanup", r.cleanupSeconds * 1000), ("refocus", pt?.refocusMs),
+                            ("direct", pt?.directMs), ("clipboard", pt?.clipboardMs), ("modifiers", pt?.modifiersMs)],
+                    method: outcome.rawValue, app: target?.bundleID ?? "unknown"), paste: pt)
                 let entry = DictationEntry(date: Date(), text: finalText, raw: r.transcript.text,
                                            method: style == .exact ? .none : r.method,
                                            audioSeconds: r.transcript.audioSeconds,
@@ -477,6 +507,24 @@ final class DictationController: ObservableObject {
             } catch {
                 flash(.failed(error.localizedDescription))
             }
+        }
+    }
+
+    /// Write the TIMING dictation line, after the clipboard decision (≤ ~3 s later) so it can say
+    /// when the app took the text. Nothing waits for this.
+    private func logTiming(_ timing: DictationTiming, paste: PasteTiming?) {
+        Task { @MainActor in
+            var timing = timing
+            if let done = paste?.directDoneAt {
+                timing.inserted = done
+                timing.via = "read-back"
+            } else if let provider = paste?.provider {
+                _ = await paste?.readWatch?.value
+                timing.inserted = provider.firstRead
+                timing.via = provider.firstRead == nil ? "never-read" : "clipboard-read"
+            }
+            let ms = timing.headlineMs, detail = timing.detail
+            DispatchQueue.global(qos: .utility).async { AppLog.timing("dictation", ms: ms, detail: detail) }
         }
     }
 
