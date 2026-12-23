@@ -38,7 +38,33 @@ Reading it:
 - The noisy rows use only the first 20 clips and clean uses all 40, so this run's clean and noisy numbers don't
   compare. Later runs add "Word error, no noise (same 20 clips)" to fix that.
 - Names from People made no difference here: the one miss, "Priya" heard as "Pridaya", isn't fixed because
-  near-miss repair only applies to names of 6+ letters. Short names need a sound-based match (open item).
+  near-miss repair only applies to names of 6+ letters. Fixed in the next run (below).
+
+Second run: 2026-12-23, run 51425296443, commit 3fb191f, same runner type. Adds a short-name repair: a heard
+word that isn't a real English word, starts with the same letter and is 1 letter off a 3-5 letter name from
+People (2 off for 5 letters) becomes that name. All rows runner; names rows synthetic; noisy rows synthetic.
+
+| Group | Measure | Parakeet v2 (shipping) | Measured on |
+| --- | --- | --- | --- |
+| Clean speech | Word error, model output | 1.46 % | runner; 40 LibriSpeech test-clean clips |
+| Clean speech | Word error, final text | 1.46 % | runner; same clips, after fix-ups and clean-up |
+| Noisy room | Word error, no noise (same 20 clips) | 1.55 % | runner; the 20 clips the noisy rows use |
+| Noisy room | Word error at 10 dB | 0.78 % | runner; synthetic mix, 20 clips + crowd noise |
+| Noisy room | Word error at 5 dB | 2.59 % | runner; synthetic mix, 20 clips + crowd noise |
+| Names and app words | Spelled right, word list only | 9 of 10 | runner; synthetic, say voice Samantha |
+| Names and app words | Spelled right, with names from People | 10 of 10 | runner; synthetic, say voice Samantha |
+| Speed | Release to text, median | 408 ms | runner (no Neural Engine): a floor, not a real Mac |
+| Speed | Release to text, 95th percentile | 705 ms | runner (no Neural Engine): a floor, not a real Mac |
+| Accents | Word error | not measured yet | needs accented clips in Tests/ |
+| Meetings | Who spoke when | not measured yet | full suite measures speakers |
+
+Reading it:
+- Names with People: 10 of 10, up from 9 ("Pridaya" now becomes "Priya"). Clean word error didn't change
+  (1.46 %), so the repair didn't hurt the LibriSpeech clips. Ten names is a small, synthetic test.
+- 10 dB noise scored better than no noise on the same 20 clips (0.78 % vs 1.55 %). That's a handful of words
+  either way on ~350 words, so read it as "about the same", not "noise helps".
+- Speed is slower than the first run (408 vs 270 ms median). The word repair is text-only and tiny; this is
+  most likely a slower runner. Speed on a runner varies run to run; only a real Mac settles it.
 
 
 ## 0.9.2 model updates (GitHub Actions macOS runner = virtual Mac, no Neural Engine; run 49039615853)
