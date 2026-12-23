@@ -39,7 +39,7 @@ extension SelfTest {
         Vocabulary.setPersonalNames(fromPeople: ["Priya Shah", "Kenji Sato", "Kenzo Ito"])
         let shortCases: [(String, String)] = [
             ("share it with Pridaya.", "share it with Priya."),
-            ("ask Pria first", "ask Priya first"),
+            ("ask Priyya first", "ask Priya first"),            // ("Pria" is in the Mac word list: left alone)
             ("I take pride in it", "I take pride in it"),       // real word
             ("the prior plan", "the prior plan"),               // real word
             ("Kenjo said yes", "Kenjo said yes"),               // as close to Kenji as to Kenzo
