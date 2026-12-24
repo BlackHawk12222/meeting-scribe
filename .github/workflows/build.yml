@@ -54,6 +54,9 @@ jobs:
     timeout-minutes: ${{ github.event.inputs.voicebench == 'true' && 130 || 110 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build tools and dependencies run later in this job; don't leave the write token in .git/config.
+          persist-credentials: false
       - name: Pick Xcode (newest 26.x if installed, for the Apple Intelligence SDK)
         run: |
           ls -d /Applications/Xcode*.app || true
@@ -232,6 +235,10 @@ jobs:
       - name: Self-test (dictation clip + AMI meeting, real models, this runner's CPU/GPU)
         if: env.SCRIBE_SUITE != 'none'
         timeout-minutes: 85
+        # Typed inputs go through env, never pasted into the script, so they can't run commands.
+        env:
+          COMPARE_MODELS: ${{ github.event.inputs.compare_models }}
+          NOISY_ARGS: ${{ github.event.inputs.noisy_args }}
         run: |
           set -o pipefail
           # If it crashes, the Swift runtime prints a symbolicated backtrace to stderr.
@@ -239,8 +246,9 @@ jobs:
           export SWIFT_BACKTRACE="enable=yes,interactive=no,symbolicate=full${BT:+,swift-backtrace=$BT}"
           echo "SWIFT_BACKTRACE=$SWIFT_BACKTRACE"
           SUITE="$SCRIBE_SUITE"
-          EXTRA=""; [ "${{ github.event.inputs.compare_models }}" = "true" ] && EXTRA="--compare-models"
-          ./build/DD/Build/Products/Release/Scribe.app/Contents/MacOS/Scribe --selftest --suite "$SUITE" --seconds 300 --meeting-wav "$PWD/Tests/ES2004a_first300s.wav" --libri-dir "$PWD/Tests/librispeech" --noise-wav "$PWD/Tests/noise/crowd_noise_16k.wav" $EXTRA ${{ github.event.inputs.noisy_args }} --measure-download | tee selftest.out
+          EXTRA=""; [ "$COMPARE_MODELS" = "true" ] && EXTRA="--compare-models"
+          set -f   # $NOISY_ARGS is split into words, without file-name matching
+          ./build/DD/Build/Products/Release/Scribe.app/Contents/MacOS/Scribe --selftest --suite "$SUITE" --seconds 300 --meeting-wav "$PWD/Tests/ES2004a_first300s.wav" --libri-dir "$PWD/Tests/librispeech" --noise-wav "$PWD/Tests/noise/crowd_noise_16k.wav" $EXTRA $NOISY_ARGS --measure-download | tee selftest.out
           # -o: a Core ML log line without a newline can sit in front of the JSON on the same line.
           grep -o 'SELFTEST_JSON:.*' selftest.out | tail -1 | sed 's/^SELFTEST_JSON://' > selftest.json
           python3 -m json.tool selftest.json
@@ -288,11 +296,13 @@ jobs:
       - name: Voice benchmark (dictation engines; GitHub runner = virtual M1, no Neural Engine)
         if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.voicebench == 'true'
         timeout-minutes: 75
+        env:
+          ENGINES: ${{ github.event.inputs.voicebench_engines || 'all' }}
         run: |
           set -o pipefail
           ./build/DD/Build/Products/Release/Scribe.app/Contents/MacOS/Scribe --selftest --suite voicebench \
             --libri-dir "$PWD/Tests/librispeech" --noise-wav "$PWD/Tests/noise/crowd_noise_16k.wav" --budget-minutes 62 \
-            --engines "${{ github.event.inputs.voicebench_engines || 'all' }}" | tee voicebench.out
+            --engines "$ENGINES" | tee voicebench.out
           grep '^SELFTEST_JSON:' voicebench.out | sed 's/^SELFTEST_JSON://' > voicebench.json
           grep '^VOICEBENCH_ROWS:' voicebench.out | sed 's/^VOICEBENCH_ROWS://' > voicebench-rows.jsonl
           python3 -m json.tool voicebench.json > /dev/null && echo "voicebench.json OK"

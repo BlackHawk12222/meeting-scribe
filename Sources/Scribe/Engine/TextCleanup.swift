@@ -292,7 +292,8 @@ enum TextCleanup {
                                                     prepared: prepared) {
             let cleaned = stripWrapping(ai)
             if looksLikeACleanup(original: trimmed, cleaned: cleaned) { return (cleaned, .appleIntelligence) }
-            print("Apple Intelligence output rejected (too different): \(cleaned)")
+            // Never print the text itself: it's what the user dictated.
+            print("Apple Intelligence output rejected (too different): \(cleaned.count) characters")
         }
         return (removeFillers ? ruleText : trimmed, removeFillers ? .rules : .none)
     }
