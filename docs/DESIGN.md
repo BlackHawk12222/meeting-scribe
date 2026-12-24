@@ -17,7 +17,7 @@ Light or Dark.
 | Token | Use | Light | Dark |
 |---|---|---|---|
 | `canvas`, `surface` | window and card background | `#FFFFFF` | `#111112` |
-| `rail` | icon rail, meetings list, settings list | `#F7F7F8` | `#0B0B0C` |
+| `rail` | icon rail, settings list | `#F7F7F8` | `#0B0B0C` |
 | `raised` | popovers, sheets | `#FFFFFF` | `#1A1A1C` |
 | `well` | fields, chips | `#F7F7F8` | `#161618` |
 | `hover` | hover fill | `#F5F5F7` | `#19191B` |
@@ -43,7 +43,8 @@ dark `#1E1E22 #2E2B5C #433E9A #625CD6 #8E8BF5`.
 Contrast (WCAG, checked by the targeted self-test): `text` ≥ 7, `text2` and `text3` ≥ 4.5 on
 `canvas`/`surface` (and `text3` also on `rail`/`well`). `text3` is light 4.91 on white / 4.59 on
 `#F7F7F8`, dark 5.23 on `#111112` / 5.45 on `#0B0B0C`, and stays a step quieter than `text2`.
-No shadows in either mode (`shadow` alpha 0, radius 0); no inner highlight.
+No shadows in either mode (`shadow` alpha 0, radius 0); no inner highlight. Two exceptions: the
+dictation capsule's soft shadow (it floats over other apps) and the switch knob's tiny one.
 
 Speaker avatars (white letter): `#5B57D9 #F2685B #1FA463 #F5B83D #3D8BFD #36B5D9`; an unnamed
 speaker is grey.
@@ -56,14 +57,17 @@ capsule details.
 | Token | Size / weight | Use |
 |---|---|---|
 | `nightDisplay` | 15 / semibold | top bar page title |
-| `pageTitle` | 24 / semibold | meeting title, settings pane title |
+| `pageTitle` | 24 / bold | meeting title, settings pane title |
 | `nightTitle` | 17 / semibold | sheet titles |
-| `nightHeadline` | 14 / medium | row titles |
+| `nightHeadline` | 14 / semibold | row titles |
 | `nightBody` | 14 / regular | normal text |
 | `nightReading` | 15 / regular | dictations, notes, transcript |
 | `nightSecondary` | 13 / regular | descriptions, chips |
+| `nightSmallStrong` | 13 / semibold | small emphasis, status lines |
 | `nightMeta` | 12.5 / regular | captions |
 | `nightLabel` | 12.5 / semibold, sentence case | section headers (with a hairline under) |
+| `nightButton` | 13 / medium | buttons, segments |
+| `nightKeycap` | 13 / semibold | keycaps |
 | `posterNumber` | 48–72 / bold, tight tracking | poster tile numbers |
 
 ## 3. Shape and size
@@ -72,7 +76,7 @@ Radius: controls 6, cards 8, poster tiles 10, capsule 17, rail items 8. Icon rai
 44 pt items with 20 pt icons; the traffic lights, then the 34 pt Scribe logo (light/dark like the
 Dock icon) on top; the 30 pt round profile avatar above Settings at the bottom.
 Top bar 52 pt (title, 210 pt search with ⌘K, Record pill 28 pt). Settings list 196 pt.
-Meetings list 300 pt. Poster tiles: Home 186 pt tall, other pages 120–132 pt.
+Poster tiles: Home 186 pt tall, other pages 120–132 pt.
 
 ## 4. Screens
 
@@ -80,7 +84,8 @@ Meetings list 300 pt. Poster tiles: Home 186 pt tall, other pages 120–132 pt.
   last 26 weeks heatmap, "Where you talk", Latest.
 - **Dictation**: tiles (today, average speed, top app), history with app filter chips, Dictionary,
   Style (Natural / Polished / Exact), Shortcut (the real hold key; double-tap = hands-free).
-- **Meetings**: list (This week / Earlier) + detail: tiles (duration, speakers, action items),
+- **Meetings**: one page: tiles (meetings, hours, open action items, top speakers this week), then
+  every meeting as a row. A row opens the meeting: tiles (duration, speakers, action items),
   "speaker needs a name" notice, summary, action items with owner chips, Who talked.
 - **People**: unknown-voice banner, tiles, person cards with voice strength.
 - **Background speakers** (0.9.2, meeting transcript): a speaker marked Not important, an ignored

@@ -1,6 +1,6 @@
 // SettingsView.swift
-// Settings (0.7 "Night Sky"): a rail destination in the main window, and the same view in the
-// Scribe › Settings… (⌘,) window. No grouped Form: a section list on the left (a sparkle marks
+// Settings: a rail destination in the main window, and the same view in the
+// Scribe › Settings… (⌘,) window. No grouped Form: a section list on the left (a grey fill marks
 // the selected one) and flat cards on the right, with Night toggles, segmented controls,
 // pickers and fields. Panes: Dictation, Overlay, Vocabulary, Models, Permissions, General,
 // Sync, About.

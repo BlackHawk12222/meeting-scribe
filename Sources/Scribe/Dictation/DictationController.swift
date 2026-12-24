@@ -25,19 +25,29 @@ enum Dictation {
         var heard: String
         var method: CleanupMethod
         var cleanupSeconds: Double
+        /// What Apple Intelligence did, for the TIMING line.
+        var ai: AIOutcome = .off
     }
+
+    /// off = not asked for or not available · short = under aiMinimumSeconds · used = its text was
+    /// kept · unused = it failed or its text was turned down · timeout = aiTimeout ran out first.
+    enum AIOutcome: String, Sendable { case off, short, used, unused, timeout }
 
     /// Short dictations (under this) never wait for Apple Intelligence: rules only, instant.
     static let aiMinimumSeconds = 8.0
     /// Longer ones give Apple Intelligence at most this long, then paste the rule-cleaned text.
     static let aiTimeout: Double = 1.2
+    /// Apple Intelligence is started this far into a recording, so it is ready when you let go.
+    /// Later than most short dictations last (they never use it), well before aiMinimumSeconds.
+    static let aiPrepareAfter: Double = 3
 
     /// `engine`: which dictation engine (nil = the one picked in Settings). A Whisper engine that
     /// isn't loaded yet falls back to Parakeet for this dictation instead of making you wait.
     static func run(samples: [Float], useAI: Bool, removeFillers: Bool, live: Bool = false,
                     session: UUID? = nil, asrOverride: AsrManager? = nil,
                     engine: DictationEngine? = nil, enrolledVoice: [[Float]]? = nil,
-                    wordCheck: WordVoiceCheck.Request? = nil) async throws -> Result {
+                    wordCheck: WordVoiceCheck.Request? = nil,
+                    preparedAI: Task<AppleIntelligence.Prepared?, Never>? = nil) async throws -> Result {
         let chosen = engine ?? DictationEngine.current
         var external: (@Sendable ([Float]) async throws -> String)? = nil
         var useWhisper = false
@@ -56,11 +66,16 @@ enum Dictation {
         let steps = textSteps(t.text, removeFillers: removeFillers)
         var text = steps.cleaned
         var method: CleanupMethod = removeFillers ? .rules : .none
-        if useAI, AppleIntelligence.isAvailable, t.audioSeconds >= aiMinimumSeconds, !t.text.isEmpty {
+        var ai: AIOutcome = .off
+        if useAI, t.audioSeconds < aiMinimumSeconds { ai = .short }
+        if useAI, t.audioSeconds >= aiMinimumSeconds, !t.text.isEmpty, AppleIntelligence.isAvailable {
             // Race Apple Intelligence against a timer: the paste never waits longer than aiTimeout.
             let raw = steps.heard
             let smart: (String, CleanupMethod)? = await withTaskGroup(of: (String, CleanupMethod)?.self) { group in
-                group.addTask { await TextCleanup.clean(raw, useAI: true, removeFillers: removeFillers) }
+                group.addTask {
+                    // Awaited here, not earlier: a short dictation never waits for Apple Intelligence.
+                    await TextCleanup.clean(raw, useAI: true, removeFillers: removeFillers, prepared: await preparedAI?.value)
+                }
                 group.addTask {
                     try? await Task.sleep(nanoseconds: UInt64(aiTimeout * 1_000_000_000))
                     return nil
@@ -70,8 +85,10 @@ enum Dictation {
                 return first
             }
             if let smart { text = Vocabulary.apply(smart.0); method = smart.1 }
+            ai = smart.map { $0.1 == .appleIntelligence ? .used : .unused } ?? .timeout
         }
-        return Result(transcript: t, text: text, heard: steps.heard, method: method, cleanupSeconds: Date().timeIntervalSince(t0))
+        return Result(transcript: t, text: text, heard: steps.heard, method: method,
+                      cleanupSeconds: Date().timeIntervalSince(t0), ai: ai)
     }
 
     /// The text steps that need no model, in order: learned fix-ups, "Boost my words"
@@ -125,12 +142,18 @@ final class DictationController: ObservableObject {
     private var sessionEnrolledVoice: [[Float]]?
     /// 0.9.4: your voiceprint for the word-level check (Settings › Only my voice › Skip other voices).
     private var sessionWordCheck: WordVoiceCheck.Request?
+    /// Apple Intelligence, started while you talk (Dictation.aiPrepareAfter). One per recording.
+    private var aiPrep: (startedAt: Date, task: Task<AppleIntelligence.Prepared?, Never>)?
     /// 0.9.4: the noise meter said "Too loud here" at any point of this take.
     private var sawTooLoud = false
     private weak var store: Store?
     private weak var recorder: Recorder?
     private var startedAt: Date?
     private var pressedAt: Date?
+    /// For the TIMING dictation line: the last press or finished dictation, and this press's facts.
+    private var lastActivityAt: Date?
+    private var pressIdle: Double?
+    private var pressModelsReady = false
     private var ticker: Timer?
     private var hideWork: DispatchWorkItem?
     /// Where the text goes: the app + text box in front when you started talking.
@@ -297,12 +320,16 @@ final class DictationController: ObservableObject {
         let eventDelay = hotkeys.takePressDelay()
         let pressed = Date().addingTimeInterval(-eventDelay)
         pressedAt = pressed
+        pressIdle = lastActivityAt.map { max(0, pressed.timeIntervalSince($0)) }
+        lastActivityAt = pressed
+        pressModelsReady = store?.engineReady == true
         // 0.8.2: capture first. The live voice detector's feed exists before the mic starts (the
         // stream buffers every slice until the detector runs, even while the models load), then
         // the mic starts on its own queue; everything else comes after.
         let (stream, continuation) = AsyncStream<[Float]>.makeStream()
         liveFeed = continuation
         session = UUID()
+        aiPrep = nil
         let mySession = session
         mic.start(pressedAt: pressed) { [weak self] error in
             MainActor.assumeIsolated {
@@ -363,6 +390,9 @@ final class DictationController: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let s = self.startedAt else { return }
                 self.elapsed = Date().timeIntervalSince(s)
+                if self.aiPrep == nil, self.elapsed >= Dictation.aiPrepareAfter, DictationStyle.current.useAI {
+                    self.aiPrep = (Date(), Task.detached(priority: .userInitiated) { TextCleanup.prepareAI() })
+                }
                 if self.elapsed > Self.maximumLength { self.finish() }
             }
         }
@@ -372,6 +402,7 @@ final class DictationController: ObservableObject {
         guard state == .listening else { return }
         handsFree = false
         ticker?.invalidate()
+        aiPrep = nil
         _ = mic.stop()
         stopLiveFeed(cancel: true)
         if silently {
@@ -384,6 +415,9 @@ final class DictationController: ObservableObject {
 
     func finish() {
         guard state == .listening else { return }
+        let keyUp = Date().addingTimeInterval(-hotkeys.releaseDelay)     // TIMING only
+        let keyDown = pressedAt ?? keyUp
+        let idleBefore = pressIdle, readyAtPress = pressModelsReady
         handsFree = false
         ticker?.invalidate()
         tape.stop()
@@ -396,12 +430,17 @@ final class DictationController: ObservableObject {
         var wordCheck = sessionWordCheck
         wordCheck?.noisy = sawTooLoud || tooLoud
         sessionWordCheck = nil
+        let aiPrep = self.aiPrep
+        self.aiPrep = nil
         Task {
             // Keep listening 150 ms after you let go, so the last sound isn't cut off.
             // Tachys: skipped when you had already stopped talking (≥ 0.4 s of quiet at the end).
             let quiet = await SpeechEngine.shared.tachysQuietNow()
             if !quiet { try? await Task.sleep(nanoseconds: 150_000_000) }
+            let stopAt = Date()
             let samples = mic.stop()
+            let stoppedAt = Date()
+            let firstAudioMs = mic.pressToFirstAudioMs
             let consumer = stopLiveFeed(cancel: false)
             guard Double(samples.count) / 16_000 >= Self.minimumHold else {
                 await SpeechEngine.shared.liveVadCancel()
@@ -418,6 +457,7 @@ final class DictationController: ObservableObject {
                 return
             }
             await consumer?.value          // the live VAD has seen every slice (takes ~ms)
+            let feedDone = Date()
             // Models still loading (right after launch/update)? The audio is safe; wait for them.
             var waitedMs = 0.0
             if await !SpeechEngine.shared.isDictationReady {
@@ -427,13 +467,15 @@ final class DictationController: ObservableObject {
                 Perf.log.info("release: waited \(waitedMs, format: .fixed(precision: 0))ms for the models (ready: \(ok, privacy: .public))")
                 guard ok else { flash(.failed("Speech model didn't load")); return }
             }
+            let modelsReadyAt = Date()
             Perf.log.info("key release → mic stopped + live VAD caught up: \(Date().timeIntervalSince(released) * 1000, format: .fixed(precision: 0))ms")
             do {
                 // 0.7.3 Style (Natural / Polished / Exact) + Dictionary replacements: DictationStyle.swift.
                 let style = DictationStyle.current
                 let r = try await Dictation.run(samples: samples, useAI: style.useAI,
                                                 removeFillers: style.removeFillers, live: true,
-                                                session: mySession, enrolledVoice: enrolledVoice, wordCheck: wordCheck)
+                                                session: mySession, enrolledVoice: enrolledVoice, wordCheck: wordCheck,
+                                                preparedAI: aiPrep?.task)
                 guard mySession == session else { return }      // a newer recording started: drop this one
                 let finalText = style.finish(cleaned: r.text, raw: r.heard)
                 guard !finalText.isEmpty else {
@@ -441,8 +483,24 @@ final class DictationController: ObservableObject {
                     return
                 }
                 let text = finalText + (DictationSettings.trailingSpace ? " " : "")
+                let textReady = Date()
                 let paste = await TextInserter.insert(text, target: target, restoreClipboard: DictationSettings.restoreClipboard)
                 let outcome = paste.outcome
+                lastActivityAt = Date()
+                let pt = paste.timing
+                let t = r.transcript
+                logTiming(DictationTiming(
+                    pressed: keyDown, released: keyUp, micStopRequested: stopAt, micStopped: stoppedAt,
+                    feedDone: feedDone, modelsReady: modelsReadyAt, textReady: textReady, sent: pt?.sentAt,
+                    idle: idleBefore, uptime: keyDown.timeIntervalSince(TachysEngine.processStart),
+                    modelsReadyAtPress: readyAtPress, pressToAudioMs: firstAudioMs,
+                    audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet, ai: r.ai.rawValue,
+                    aiHeadStartMs: aiPrep.map { modelsReadyAt.timeIntervalSince($0.startedAt) * 1000 },
+                    parts: [("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
+                            ("voice_check", t.voiceCheck?.addedMs), ("vocab", t.boostSeconds * 1000),
+                            ("cleanup", r.cleanupSeconds * 1000), ("refocus", pt?.refocusMs),
+                            ("direct", pt?.directMs), ("clipboard", pt?.clipboardMs), ("modifiers", pt?.modifiersMs)],
+                    method: outcome.rawValue, app: target?.bundleID ?? "unknown"), paste: pt)
                 let entry = DictationEntry(date: Date(), text: finalText, raw: r.transcript.text,
                                            method: style == .exact ? .none : r.method,
                                            audioSeconds: r.transcript.audioSeconds,
@@ -477,6 +535,24 @@ final class DictationController: ObservableObject {
             } catch {
                 flash(.failed(error.localizedDescription))
             }
+        }
+    }
+
+    /// Write the TIMING dictation line, after the clipboard decision (≤ ~3 s later) so it can say
+    /// when the app took the text. Nothing waits for this.
+    private func logTiming(_ timing: DictationTiming, paste: PasteTiming?) {
+        Task { @MainActor in
+            var timing = timing
+            if let done = paste?.directDoneAt {
+                timing.inserted = done
+                timing.via = "read-back"
+            } else if let provider = paste?.provider {
+                _ = await paste?.readWatch?.value
+                timing.inserted = provider.firstRead
+                timing.via = provider.firstRead == nil ? "never-read" : "clipboard-read"
+            }
+            let ms = timing.headlineMs, detail = timing.detail
+            DispatchQueue.global(qos: .utility).async { AppLog.timing("dictation", ms: ms, detail: detail) }
         }
     }
 

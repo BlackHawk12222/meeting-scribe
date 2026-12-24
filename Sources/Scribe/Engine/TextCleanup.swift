@@ -270,9 +270,17 @@ enum TextCleanup {
     and keep the same language and the speaker's own words. Reply with only the cleaned text, no tags, no quotes.
     """
 
+    private static let promptStart = "<dictation>"
+
+    /// Gets Apple Intelligence ready for one `clean` call (AppleIntelligence.prepare).
+    static func prepareAI() -> AppleIntelligence.Prepared? {
+        AppleIntelligence.prepare(instructions: instructions, promptPrefix: promptStart)
+    }
+
     /// Clean with Apple Intelligence if available, otherwise with rules.
     /// Returns the text and which method actually produced it.
-    static func clean(_ raw: String, useAI: Bool, removeFillers: Bool) async -> (String, CleanupMethod) {
+    static func clean(_ raw: String, useAI: Bool, removeFillers: Bool,
+                      prepared: AppleIntelligence.Prepared? = nil) async -> (String, CleanupMethod) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard removeFillers || useAI, !trimmed.isEmpty else { return (trimmed, .none) }
         let ruleText = rules(trimmed)
@@ -280,7 +288,8 @@ enum TextCleanup {
         let wordCount = trimmed.split(separator: " ").count
         if useAI, wordCount >= 4, AppleIntelligence.isAvailable,
            let ai = await AppleIntelligence.respond(instructions: instructions,
-                                                    prompt: "<dictation>\(trimmed)</dictation>") {
+                                                    prompt: "\(promptStart)\(trimmed)</dictation>",
+                                                    prepared: prepared) {
             let cleaned = stripWrapping(ai)
             if looksLikeACleanup(original: trimmed, cleaned: cleaned) { return (cleaned, .appleIntelligence) }
             print("Apple Intelligence output rejected (too different): \(cleaned)")

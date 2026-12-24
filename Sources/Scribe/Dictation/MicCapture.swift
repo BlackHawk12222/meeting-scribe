@@ -367,6 +367,13 @@ final class MicCapture: @unchecked Sendable {
         scheduleWatchdog(after: MicWatchdog.firstCheck)
     }
 
+    /// Key down → first audio buffer of the newest take (nil = no audio came), for TIMING lines.
+    var pressToFirstAudioMs: Double? {
+        lock.lock(); defer { lock.unlock() }
+        guard let p = pressAt, let f = firstAt else { return nil }
+        return f.timeIntervalSince(p) * 1000
+    }
+
     /// Stop and hand back everything recorded (16 kHz mono). Waits for a start still in progress.
     func stop() -> [Float] {
         queue.sync {

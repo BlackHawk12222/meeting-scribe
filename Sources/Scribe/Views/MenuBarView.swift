@@ -3,7 +3,7 @@
 //   • Start/stop dictation (with the hotkey hint)   • Record/stop a meeting
 //   • Last dictation + Copy                          • Recent meetings (open in the main window)
 //   • Settings, Quit
-// 0.7 "Night Sky": the same cards, type and buttons as the main window (light and dark).
+// The same cards, type and buttons as the main window (light and dark).
 
 import SwiftUI
 import AppKit

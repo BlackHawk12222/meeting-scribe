@@ -1,7 +1,7 @@
 // Sparkle.swift
 // The icon's rounded four-point star: the superellipse |x|^0.42 + |y|^0.42 <= 1, the same math as
-// scripts/make_icon.py (star_mask). Used sparingly: the selected-nav marker, section labels, the
-// Record button, note bullets, empty states, the overlay head and the starfield.
+// scripts/make_icon.py (star_mask). Poster doesn't decorate with it: what's left is the player in
+// the Star Dash game and one small mark in the live meeting view.
 
 import SwiftUI
 

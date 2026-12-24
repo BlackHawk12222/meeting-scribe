@@ -32,6 +32,10 @@ final class HotkeyManager {
     /// Read once per press (then 0, so a menu-bar click isn't backdated by an old key press).
     func takePressDelay() -> TimeInterval { defer { lastPressDelay = 0 }; return lastPressDelay }
 
+    /// How long the hold key's release event waited before we saw it. Only valid inside onHoldEnd
+    /// (0 otherwise), for the TIMING dictation line.
+    private(set) var releaseDelay: TimeInterval = 0
+
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var holdStartedAt: Date?
@@ -160,7 +164,10 @@ final class HotkeyManager {
             onHoldStart()
         } else if !isDown, let started = holdStartedAt {
             holdStartedAt = nil
+            let delay = ProcessInfo.processInfo.systemUptime - e.timestamp
+            releaseDelay = (e.timestamp > 0 && delay >= 0 && delay < 10) ? delay : 0
             onHoldEnd(Date().timeIntervalSince(started))
+            releaseDelay = 0
         }
     }
 

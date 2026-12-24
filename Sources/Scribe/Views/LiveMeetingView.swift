@@ -1,5 +1,5 @@
 // LiveMeetingView.swift
-// The Meetings page while a meeting records (0.7 "Night Sky"): the live meter card (the icon's
+// The Meetings page while a meeting records: the live meter card (the icon's
 // capsule wave following the mic), the input, the voices Scribe already knows, and what happens
 // when you stop (0.7.3.1: plus the recording-consent reminder on top). Scribe transcribes and splits speakers AFTER the recording (using the whole
 // recording is what makes the speaker split reliable).

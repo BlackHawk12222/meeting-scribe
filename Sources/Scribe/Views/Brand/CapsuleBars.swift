@@ -87,7 +87,7 @@ struct CapsuleBars: View {
     }
 }
 
-/// Download progress as a row of 8 pt capsule dots; filled ones in the accent gradient.
+/// Download progress as a row of 6 pt dots; filled ones in the accent color.
 /// Replaces ProgressView.
 struct CapsuleProgress: View {
     var fraction: Double?
