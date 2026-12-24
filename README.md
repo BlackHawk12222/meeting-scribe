@@ -161,7 +161,7 @@ view with a button to the right Settings page. Settings › Meetings › "Also r
 ### 0.7.5: sign-in link
 Supabase's default email (no custom SMTP) has only a link. Scribe asks for it with
 `redirect_to=scribe://auth-callback` + a PKCE challenge and handles `scribe://auth-callback?code=…`
-(exchanged with this Mac's verifier) and `#access_token=…` (implicit). The 6-digit code still works.
+(exchanged with this Mac's verifier). Links that carry tokens are refused. The 6-digit code still works.
 The Supabase project's Redirect URLs allow-list must contain `scribe://auth-callback`.
 
 ## Voice learning (Engine/VoiceLibrary.swift)

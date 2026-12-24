@@ -5,7 +5,6 @@
 //                                          email template has {{ .Token }}); creates the user the first time
 //                   POST /auth/v1/verify   code → session (access + refresh token)
 //                   POST /auth/v1/token?grant_type=pkce   link (?code=…) + this Mac's code_verifier → session
-//                   GET  /auth/v1/user     implicit link (#access_token=…) → who signed in
 //                   POST /auth/v1/token?grant_type=refresh_token
 //                   POST /auth/v1/logout
 //   Data (PostgREST, row-level security = only your own rows; backend/supabase/):
@@ -97,17 +96,6 @@ final class SupabaseClient: @unchecked Sendable {
         return try Self.session(from: d, fallbackEmail: "")
     }
 
-    /// Implicit link: tokens arrive in the URL fragment without the user; ask who it is.
-    func session(accessToken: String, refreshToken: String, expiresIn: Double) async throws -> SupabaseSession {
-        let d = try await send("GET", "/auth/v1/user", token: accessToken)
-        guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any], let id = o["id"] as? String else {
-            throw ClientError.badResponse
-        }
-        return SupabaseSession(accessToken: accessToken, refreshToken: refreshToken,
-                               expiresAt: Date().addingTimeInterval(expiresIn), userID: id,
-                               email: (o["email"] as? String) ?? "")
-    }
-
     func verify(email: String, code: String) async throws -> SupabaseSession {
         let d = try await send("POST", "/auth/v1/verify", json: ["type": "email", "email": email, "token": code])
         return try Self.session(from: d, fallbackEmail: email)
@@ -153,13 +141,17 @@ final class SupabaseClient: @unchecked Sendable {
 
     /// What the sign-in link brought back (scribe://auth-callback…).
     enum Callback: Equatable {
-        case implicit(accessToken: String, refreshToken: String, expiresIn: Double)
         case pkce(code: String)
         case failure(String)
     }
 
-    /// nil = not a Scribe sign-in link. Reads both the query (?code=…, ?error=…) and the fragment
-    /// (#access_token=…&refresh_token=…&expires_in=…, #error=…&error_description=…).
+    static let linkExpiredText = "That sign-in link has expired or was already used. Send a new one."
+    static let linkFailedText = "The sign-in link didn't work. Send a new one."
+
+    /// nil = not a Scribe sign-in link. Only ?code=… (PKCE) signs in: it's useless without the
+    /// verifier this Mac kept. Tokens in a link are ignored, because any web page can open
+    /// scribe:// and would sign you into its own account. Errors (in the query or the fragment)
+    /// become fixed text, never the link's own words.
     static func parseCallback(_ url: URL) -> Callback? {
         guard url.scheme?.lowercased() == "scribe" else { return nil }
         let target = ((url.host ?? "") + url.path).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -178,11 +170,9 @@ final class SupabaseClient: @unchecked Sendable {
         add(comps?.percentEncodedQuery)
         add(comps?.percentEncodedFragment)
         if p["error"] != nil || p["error_code"] != nil || p["error_description"] != nil {
-            let d = p["error_description"] ?? p["error"] ?? p["error_code"] ?? ""
-            return .failure(d.isEmpty ? "The sign-in link didn't work." : d)
-        }
-        if let a = p["access_token"], !a.isEmpty, let r = p["refresh_token"], !r.isEmpty {
-            return .implicit(accessToken: a, refreshToken: r, expiresIn: Double(p["expires_in"] ?? "") ?? 3600)
+            let d = [p["error_description"], p["error"], p["error_code"]].compactMap { $0 }.joined(separator: " ")
+            let old = d.localizedCaseInsensitiveContains("expired") || d.localizedCaseInsensitiveContains("invalid")
+            return .failure(old ? linkExpiredText : linkFailedText)
         }
         if let c = p["code"], !c.isEmpty { return .pkce(code: c) }
         return .failure("The sign-in link was incomplete. Send a new one.")

@@ -126,6 +126,9 @@ enum SelfTest072 {
         out["updater_signer"] = signer.0
         failures += signer.1
         SelfTest.mark("updater signer done")
+        let github = SelfTest.gitHubPrivateTest()
+        out["github_private"] = github.0
+        failures += github.1
         out["failures"] = failures
         out["pass"] = failures.isEmpty
         for f in failures { log("FAIL: \(f)") }

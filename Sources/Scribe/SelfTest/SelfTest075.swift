@@ -174,9 +174,11 @@ enum SelfTest075 {
         let cases: [(String, CB?)] = [
             ("scribe://auth-callback?code=abc-123", .pkce(code: "abc-123")),
             ("scribe://auth-callback#access_token=AT9&expires_at=1&expires_in=3600&refresh_token=RT9&token_type=bearer&type=magiclink",
-             .implicit(accessToken: "AT9", refreshToken: "RT9", expiresIn: 3600)),
+             .failure("The sign-in link was incomplete. Send a new one.")),
             ("scribe://auth-callback#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
-             .failure("Email link is invalid or has expired")),
+             .failure(SupabaseClient.linkExpiredText)),
+            ("scribe://auth-callback?error_description=Call+this+number+to+unlock",
+             .failure(SupabaseClient.linkFailedText)),
             ("scribe://auth-callback/?code=xyz", .pkce(code: "xyz")),
             ("scribe://somewhere-else?code=abc", nil),
             ("https://stub.supabase.invalid/auth-callback?code=abc", nil),
@@ -239,14 +241,15 @@ enum SelfTest075 {
         if sec1.data(for: "session") == nil { fail.append("signin: session not saved after the link") }
         r["pkce_phase"] = "\(m1.phase)".components(separatedBy: "recoveryKey").first ?? ""
 
-        // 2. Implicit link (#access_token=…) → /user → signed in.
+        // 2. A link that carries tokens (anyone's account) is refused: no request, still signed out.
         StubAuthServer.clearRequests()
         let sec2 = MemorySecretStore()
         let m2 = AccountModel(config: cfg, secrets: sec2, defaults: SelfTest0732.suite("st075-impl"), urlSession: session)
         await m2.handleCallback(URL(string: "scribe://auth-callback#access_token=AT-IMPL&expires_in=3600&refresh_token=RT-IMPL&token_type=bearer&type=magiclink")!)
-        let u = StubAuthServer.requests.first { $0.key == "GET /auth/v1/user" }
-        if u?.authorization != "Bearer AT-IMPL" { fail.append("signin: implicit link didn't ask /user with its token") }
-        if case .showRecoveryKey = m2.phase {} else { fail.append("signin: implicit link → \(m2.phase) (\(m2.error ?? ""))") }
+        if m2.phase != .signedOut || !StubAuthServer.requests.isEmpty || !sec2.names.isEmpty {
+            fail.append("signin: a link with tokens in it was accepted (\(m2.phase))")
+        }
+        r["token_link_refused"] = m2.phase == .signedOut
 
         // 3. The 6-digit code still works.
         StubAuthServer.clearRequests()
@@ -274,6 +277,13 @@ enum SelfTest075 {
         await m5.handleCallback(URL(string: "scribe://auth-callback?code=abc")!)
         if m5.phase != .unavailable || !sec5.names.isEmpty || !StubAuthServer.requests.isEmpty { fail.append("signin: link changed something with no backend") }
         r["stub_requests_total"] = StubAuthServer.total
+        #if !DEBUG
+        // A release build ignores the environment override of the server.
+        let env = ["SCRIBE_SUPABASE_URL": "https://other.invalid", "SCRIBE_SUPABASE_ANON_KEY": "not-a-real-key-000000000000"]
+        if AccountConfig.load(bundle: .main, environment: env)?.url.host == "other.invalid" {
+            fail.append("signin: a release build took the server address from the environment")
+        }
+        #endif
         // The build's own Supabase.plist (never print the key).
         r["bundled_config"] = AccountConfig.load(bundle: .main, environment: [:]) == nil ? "not configured" : "configured"
         return (r, fail)

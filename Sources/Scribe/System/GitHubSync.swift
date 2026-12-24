@@ -154,6 +154,22 @@ final class GitHubSync: ObservableObject {
         guard let token = Self.readToken() else { status = .off; return }
         guard Date() >= nextTry else { return }
         status = .syncing
+        // Your words only go to a private repo. Checked before each send (a repo can be made public
+        // later); anything that can't be confirmed private stays queued.
+        do {
+            try await requirePrivateRepo(token: token)
+        } catch SyncError.needsUser(let msg) {
+            status = .problem(msg)
+            nextTry = Date().addingTimeInterval(600)
+            pending = queue.count
+            return
+        } catch {
+            status = .waiting("Will retry: \(error.localizedDescription)")
+            nextTry = Date().addingTimeInterval(backoff)
+            backoff = min(backoff * 2, 1800)
+            pending = queue.count
+            return
+        }
         // Group dictations by file so one day's dictations become one commit.
         var groups: [String: [Item]] = [:]
         for item in queue { groups[item.path, default: []].append(item) }
@@ -196,6 +212,34 @@ final class GitHubSync: ObservableObject {
             case .needsUser(let m): return m
             case .http(let c): return "GitHub answered \(c)"
             }
+        }
+    }
+
+    private func requirePrivateRepo(token: String) async throws {
+        var r = URLRequest(url: URL(string: "https://api.github.com/repos/\(repo)")!, timeoutInterval: 30)
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        r.setValue("Scribe", forHTTPHeaderField: "User-Agent")
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, resp) = try await URLSession.shared.data(for: r)
+        let http = resp as? HTTPURLResponse
+        let limited = http?.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0"
+        if let problem = Self.uploadRefusal(status: http?.statusCode ?? 0, rateLimited: limited, body: data, repo: repo) {
+            throw problem
+        }
+    }
+
+    /// nil = the repo is private, so uploading is fine. Pure, so the self-test can check it.
+    nonisolated static func uploadRefusal(status: Int, rateLimited: Bool, body: Data, repo: String) -> SyncError? {
+        switch status {
+        case 200:
+            struct R: Decodable { var `private`: Bool }
+            guard let info = try? JSONDecoder().decode(R.self, from: body) else { return .http(status) }
+            return info.private ? nil : .needsUser("\(repo) is public, so nothing was uploaded. Make it private or pick another repo.")
+        case 401: return .needsUser("GitHub rejected the token (401). Paste a new one in Settings → Sync.")
+        case 403 where !rateLimited: return .needsUser("The token can't read \(repo) (403). Give it Contents: Read and write on that repo.")
+        case 404: return .needsUser("Repo \(repo) not found (404). Create it (private) or fix the name in Settings → Sync.")
+        default: return .http(status)
         }
     }
 
@@ -272,7 +316,8 @@ final class GitHubSync: ObservableObject {
             guard let info = try? JSONDecoder().decode(R.self, from: data) else { return "Connected." }
             if info.full_name.lowercased().hasSuffix("/meeting-scribe") { return "That's the app's code repo — pick a separate notes repo." }
             let canWrite = info.permissions?["push"] ?? true
-            return "Connected to \(info.full_name) (\(info.private ? "private" : "PUBLIC — consider making it private"))"
+            if !info.private { return "\(info.full_name) is PUBLIC. Scribe won't upload there: make it private or pick another repo." }
+            return "Connected to \(info.full_name) (private)"
                 + (canWrite ? ". Ready to save." : ", but the token can't write. Give it Contents: Read and write.")
         case 401: return "GitHub rejected the token (401)."
         case 404: return "Repo \(repo) not found — create it (private), or the token can't see it."

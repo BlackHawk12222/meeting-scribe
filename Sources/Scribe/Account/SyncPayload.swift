@@ -22,6 +22,8 @@
 import Foundation
 import CryptoKit
 
+// The server accepts only these names (backend/supabase/migrations/*_scribe_sync_kinds.sql):
+// adding one needs a migration first.
 enum SyncKind: String, CaseIterable, Codable {
     case dictionary, vocabulary, learned_fixes, styles, settings, people, voiceprints
 

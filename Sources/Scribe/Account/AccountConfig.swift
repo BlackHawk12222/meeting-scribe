@@ -2,7 +2,9 @@
 // 0.7.3.2 Accounts are optional, and off until a backend is configured.
 //
 // Where the Supabase project URL + anon (public) key come from, first match wins:
-//   1. environment SCRIBE_SUPABASE_URL + SCRIBE_SUPABASE_ANON_KEY (local development)
+//   1. environment SCRIBE_SUPABASE_URL + SCRIBE_SUPABASE_ANON_KEY (DEBUG builds only, for local
+//      development: in a release build another program could use it to have Scribe send your
+//      saved sign-in token to its own server)
 //   2. Supabase.plist in the app bundle (keys SupabaseURL, SupabaseAnonKey). The committed file
 //      holds placeholders only; scripts/build.sh fills it from the SUPABASE_URL /
 //      SUPABASE_ANON_KEY build secrets when they're set.
@@ -17,7 +19,9 @@ struct AccountConfig: Equatable {
     var anonKey: String
 
     static func load(bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) -> AccountConfig? {
+        #if DEBUG
         if let c = parse(url: environment["SCRIBE_SUPABASE_URL"], key: environment["SCRIBE_SUPABASE_ANON_KEY"]) { return c }
+        #endif
         guard let path = bundle.path(forResource: "Supabase", ofType: "plist"),
               let dict = NSDictionary(contentsOfFile: path) as? [String: Any] else { return nil }
         return parse(url: dict["SupabaseURL"] as? String, key: dict["SupabaseAnonKey"] as? String)

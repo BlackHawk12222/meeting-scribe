@@ -7,8 +7,8 @@
 //
 // Flow: email → sign-in link (or 6-digit code) (no password) → signed in.
 //   0.7.5: on Supabase's default email template the email has only a link. It opens
-//   scribe://auth-callback (PKCE ?code=… exchanged with this Mac's code_verifier, or implicit
-//   #access_token=…); the AppDelegate hands it to handleCallback(_:). The code path still works.
+//   scribe://auth-callback (PKCE ?code=… exchanged with this Mac's code_verifier; links that carry
+//   tokens are refused); the AppDelegate hands it to handleCallback(_:). The code path still works.
 //   • First Mac on this account: a new encryption key is made and a recovery key is shown once.
 //   • Another Mac: the recovery key is asked for (checked against the server's key check).
 //   • Sync now: download + open + merge, then seal + upload (SyncPayload). Opt-in kinds that are
@@ -133,8 +133,7 @@ final class AccountModel: ObservableObject {
         if isSignedIn { notice = "You're already signed in."; error = nil; return true }
         switch cb {
         case .failure(let why):
-            error = why.localizedCaseInsensitiveContains("expired") || why.localizedCaseInsensitiveContains("invalid")
-                ? "That sign-in link has expired or was already used. Send a new one." : why
+            error = why
         case .pkce(let code):
             guard let v = secrets?.data(for: Self.verifierName), let verifier = String(data: v, encoding: .utf8) else {
                 error = "This link was requested on another Mac (or is old). Send a new one from this Mac."
@@ -143,12 +142,6 @@ final class AccountModel: ObservableObject {
             await run {
                 let s = try await client.exchange(authCode: code, verifier: verifier)
                 self.secrets?.set(nil, for: Self.verifierName)
-                self.adopt(s)
-                try await self.setUpKey()
-            }
-        case .implicit(let a, let r, let exp):
-            await run {
-                let s = try await client.session(accessToken: a, refreshToken: r, expiresIn: exp)
                 self.adopt(s)
                 try await self.setUpKey()
             }

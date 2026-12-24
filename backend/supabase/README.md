@@ -17,7 +17,8 @@ Until a project is configured, the app shows **"Accounts coming soon"** and make
    (or with the CLI: `supabase link --project-ref <ref>` then `supabase db push`).
    It creates `sync_items`, `sync_keys`, the `updated_at` trigger, row-level security
    (each user reads/writes only their own rows; signed-out requests get nothing) and
-   `delete_my_account()`.
+   `delete_my_account()`. Then run `migrations/20261224000000_scribe_sync_kinds.sql`, which
+   limits rows to the seven item kinds (already-set-up projects need this one too).
 
 ## 2. Email sign-in with a 6-digit code
 
@@ -51,8 +52,9 @@ In GitHub: **Settings → Secrets and variables → Actions → New repository s
 | `SUPABASE_ANON_KEY` | the anon public key |
 
 `scripts/build.sh` writes them into the built app's `Supabase.plist`. The committed
-`Resources/Supabase.plist` keeps placeholders. For local development you can instead run the app
-with `SCRIBE_SUPABASE_URL` and `SCRIBE_SUPABASE_ANON_KEY` in the environment.
+`Resources/Supabase.plist` keeps placeholders. For local development you can instead run a Debug
+build with `SCRIBE_SUPABASE_URL` and `SCRIBE_SUPABASE_ANON_KEY` in the environment (release builds
+ignore them).
 
 ## What the app calls
 
