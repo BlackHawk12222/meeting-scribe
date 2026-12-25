@@ -1,5 +1,6 @@
 // SelfTestChorusApp.swift
-// Runs ChorusCheck in the app with ONNX Runtime and the real speech model.
+// Runs ChorusCheck in the app with the real speech model. Part of `--suite targeted`; alone (about a
+// minute) with `--suite chorus`.
 
 import Foundation
 

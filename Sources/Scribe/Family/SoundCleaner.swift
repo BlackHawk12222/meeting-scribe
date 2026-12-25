@@ -1,5 +1,5 @@
 // SoundCleaner.swift
-// Rebuilds your voice out of noise while you talk: DPDFNet (Resources/Family/cleaner.onnx) gets
+// Rebuilds your voice out of noise while you talk: DPDFNet (Resources/Family/cleaner.net) gets
 // 20 ms of sound every 10 ms and gives it back with the noise taken out, 40 ms late.
 // A fully cleaned voice sounds nice but confuses the speech model, so a member mixes it with the
 // original ("strength"): crowd, 18.2 % wrong words as recorded, 17.9 % fully cleaned, 10.5 % at 0.6

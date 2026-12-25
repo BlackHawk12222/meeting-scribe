@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Train Chorus's head model: it hears what conditions you are in and picks the member to use.
 
-    python3 head.py --ear ../Resources/Family/ear.onnx --voices voices/ --sounds sounds/ \
+    python3 head.py --ear ear.onnx --voices voices/ --sounds sounds/ \
         --test-voices t/ --test-sounds ts/ --out ../Resources/Family/head.json
 
 The ear (make_ear.py) turns each 0.975 s of sound into 1,024 numbers. The head takes their average

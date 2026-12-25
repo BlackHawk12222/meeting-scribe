@@ -382,6 +382,15 @@ enum SelfTest {
                 print("SELFTEST_JSON:" + String(data: data, encoding: .utf8)!)
                 return p.1.isEmpty ? 0 : 1
             }
+            // Only Chorus (SelfTestChorus.swift): the quick check before an update goes out.
+            if suite == "chorus" {
+                log("chorus suite")
+                let c = await chorusTest()
+                report["targeted"] = ["chorus": c.0, "failures": c.1, "pass": c.1.isEmpty] as [String: Any]
+                let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+                print("SELFTEST_JSON:" + String(data: data, encoding: .utf8)!)
+                return c.1.isEmpty ? 0 : 1
+            }
             // 0.7.2: only the checks for what this release changed (SelfTest072.swift). Runs alone.
             if suite == "targeted" {
                 log("targeted suite (0.7.2)")

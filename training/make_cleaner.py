@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack DPDFNet (noise removal, Apache 2.0, Ceva) so the app can feed it plain sound.
 
-    python3 make_cleaner.py dpdfnet8.onnx ../Resources/Family/cleaner.onnx
+    python3 make_cleaner.py dpdfnet8.onnx cleaner.onnx     (then pack_net.py)
 
 The published file wants the spectrum of each 20 ms piece and a starting state full of special
 numbers. This adds both to the graph: 320 samples in, 320 samples out (overlap-add them every 160),

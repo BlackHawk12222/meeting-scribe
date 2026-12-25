@@ -13,10 +13,6 @@ packages:
   WhisperKit:
     url: https://github.com/argmaxinc/WhisperKit.git
     exactVersion: 1.1.1
-  # Runs Chorus's two small networks (Resources/Family/*.onnx). Only Family/ChorusHost.swift uses it.
-  onnxruntime:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager.git
-    exactVersion: 1.20.0
 targets:
   Scribe:
     type: application
@@ -61,8 +57,6 @@ targets:
       - package: FluidAudio
       - package: WhisperKit
         product: WhisperKit
-      - package: onnxruntime
-        product: onnxruntime
     info:
       path: Resources/Info.plist
       properties:

@@ -130,7 +130,7 @@
       "id": "dpdfnet8",
       "kind": "model",
       "name": "DPDFNet-8",
-      "what": "Takes noise out of your voice while you dictate in a noisy place (Chorus). Repacked as one file by training/make_cleaner.py, weights unchanged.",
+      "what": "Takes noise out of your voice while you dictate in a noisy place (Chorus). Repacked by training/make_cleaner.py and pack_net.py, weights unchanged.",
       "license": "Apache 2.0",
       "copyright": "Copyright Ceva Inc.",
       "url": "https://huggingface.co/Ceva-IP/DPDFNet",
@@ -184,21 +184,6 @@
       "copyright": "LibriSpeech: Panayotov et al.; AMI: University of Edinburgh and partners",
       "url": "https://www.openslr.org/12",
       "file": "CC-BY-4.0.txt"
-    },
-    {
-      "id": "onnxruntime",
-      "pin": "onnxruntime-swift-package-manager",
-      "kind": "package",
-      "name": "ONNX Runtime",
-      "version": "1.20.0",
-      "what": "Runs Chorus's two small sound models on this Mac.",
-      "license": "MIT",
-      "copyright": "Copyright (c) Microsoft Corporation",
-      "url": "https://github.com/microsoft/onnxruntime",
-      "file": "ONNXRuntime-LICENSE.txt",
-      "notices": [
-        "ONNXRuntime-ThirdPartyNotices.txt"
-      ]
     }
   ]
 }

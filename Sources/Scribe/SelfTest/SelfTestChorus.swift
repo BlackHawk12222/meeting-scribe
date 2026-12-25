@@ -26,6 +26,13 @@ enum ChorusCheck {
             if a?.condition != name { fail.append("chorus: \(name) heard as \(a?.condition ?? "nothing")") }
         }
 
+        // The cleaner gets 10 ms of sound at a time: it has to be faster than that.
+        let t0 = Date(), idle = [Float](repeating: 0, count: 320), rest = [Float](repeating: 0, count: files.cleanerState)
+        for _ in 0..<100 { _ = try? files.cleaner.run(["sound": idle, "state": rest], outputs: ["clean", "next"]) }
+        let per = Date().timeIntervalSince(t0) * 10
+        r["cleaner_ms_per_10ms"] = per
+        if per > 9 { fail.append("chorus: cleaning 10 ms of sound takes \(per) ms") }
+
         // Closer to the clean voice, by how much of the sound is not the voice.
         func off(_ x: [Float]) -> Float {
             let vv = voice.reduce(0) { $0 + $1 * $1 }, g = zip(voice, x).reduce(0) { $0 + $1.0 * $1.1 } / vv

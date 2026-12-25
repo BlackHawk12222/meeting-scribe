@@ -6,10 +6,11 @@ Settings › Learning shows it; the Sound lab there lets you mix your voice with
 
 | Part | What it does | File |
 | --- | --- | --- |
-| Head | Listens while you talk and names the place: Quiet, Wind, Outdoors, Crowd, Steady noise, Echo | `SceneHead.swift`, `ear.onnx`, `head.json` |
+| Head | Listens while you talk and names the place: Quiet, Wind, Outdoors, Crowd, Steady noise, Echo | `SceneHead.swift`, `ear.net`, `head.json` |
 | Members | One per place. Each decides how much of the cleaned sound to use (0, 60 or 80%) | `ChorusState.swift`, `members.json` |
-| Cleaner | Takes noise out of the voice while you talk (DPDFNet-8) | `SoundCleaner.swift`, `cleaner.onnx` |
+| Cleaner | Takes noise out of the voice while you talk (DPDFNet-8) | `SoundCleaner.swift`, `cleaner.net` |
 | Mic profile | How you sound on each microphone; leaves out someone further away talking in your pauses | `MicProfile.swift`, `voice.json` |
+| Runner | Runs the two small networks with Apple's Accelerate; no outside library | `SmallNet.swift` |
 | Scene mixer | One main voice plus any mix of wind, birds, traffic, crowd, fan, rain and echo | `SceneMixer.swift`, `training/scenes.py` |
 
 **What the members are today.** They all use the same speech model, Parakeet v2, each with its own
@@ -52,10 +53,13 @@ The whole chain, head included (the head decides per clip whether to clean):
 | People talking, 0 dB | 18.2 | 11.7 | 40 |
 | People talking, -5 dB | 62.4 | 54.1 | 40 |
 | One other talker, 0 dB | 56.4 | 38.1 | 28 |
+| Fan, 0 dB | 5.8 | 4.4 | 40 |
 | Fan, -5 dB | 35.5 | 19.7 to 19.8 | 40 |
 | Rain, -5 dB | 61.0 | 48.1 to 50.1 | 40 |
 | Traffic, -5 dB | 22.8 | 14.1 to 14.5 | 40 |
+| Birds, 0 dB | 3.5 | 2.8 | 37 |
 | Birds, -5 dB | 9.7 | 6.0 | 37 |
+| Wind, 0 dB | 1.3 | 1.7 (within chance) | 29 |
 | Wind, -5 dB | 3.3 | no real change | 27 |
 | Echo | 5.3 | 5.3 | 0 |
 
@@ -92,7 +96,9 @@ model still need a run there.
   made by `SceneMixer.swift`.
 - Trained on: MS-SNSD CC0 clips and the CC-BY clips of ESC-10. ESC-50 as a set is non-commercial, so
   nothing that ships was trained on it.
-- YAMNet (Google) and DPDFNet-8 (Ceva): Apache 2.0. ONNX Runtime (Microsoft): MIT.
+- YAMNet (Google) and DPDFNet-8 (Ceva): Apache 2.0.
 
-Rebuild them with `training/make_ear.py`, `make_cleaner.py`, `head.py` and `mic_rule.py`.
-`Scribe --selftest --suite targeted` checks the whole chain (`SelfTestChorus.swift`).
+Rebuild them with `training/make_ear.py`, `make_cleaner.py`, `pack_net.py`, `head.py` and `mic_rule.py`.
+`SmallNet.swift` gives the same numbers as ONNX Runtime 1.20.0: the largest difference was 0.000008 on
+values up to 27, over 56 runs. `Scribe --selftest --suite chorus` checks the whole chain in about a
+minute (`SelfTestChorus.swift`); it is also part of `--suite targeted`.

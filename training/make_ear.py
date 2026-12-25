@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn Google's YAMNet into the head model's ear: 0.975 s of sound in, 1,024 numbers out.
 
-    python3 make_ear.py yamnet.tflite ../Resources/Family/ear.onnx
+    python3 make_ear.py yamnet.tflite ear.onnx     (then pack_net.py)
 
 YAMNet (Apache 2.0) was trained by Google on two million clips to tell 521 sounds apart. The head
 only needs its last layer before the answers, so those 521 answers are left out. Download:

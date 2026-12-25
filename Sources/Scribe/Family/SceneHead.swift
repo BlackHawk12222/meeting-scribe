@@ -1,6 +1,6 @@
 // SceneHead.swift
 // Chorus's head model: hears what conditions you are in, so the right member can take over.
-//   sound → ear (YAMNet, Resources/Family/ear.onnx: 0.975 s → 1,024 numbers) → average and
+//   sound → ear (YAMNet, Resources/Family/ear.net: 0.975 s → 1,024 numbers) → average and
 //   highest value of each → one score per condition (head.json, trained by training/head.py).
 // It never sees words.
 

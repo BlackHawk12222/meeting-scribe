@@ -3,38 +3,6 @@
 // path, and runs what comes after a dictation (mic profile, one practice run) in the background.
 
 import Foundation
-import OnnxRuntimeBindings
-
-/// The real runtime for the ear and the cleaner: ONNX Runtime (Microsoft, MIT), one thread each.
-final class ORTNet: ChorusNet, @unchecked Sendable {
-    private static let env = try? ORTEnv(loggingLevel: .error)
-    private let session: ORTSession
-    /// A session may be used from several threads; the lock keeps practice and live work in turn.
-    private let lock = NSLock()
-
-    init(_ url: URL) throws {
-        guard let env = Self.env else { throw CocoaError(.featureUnsupported) }
-        let o = try ORTSessionOptions()
-        try o.setIntraOpNumThreads(1)
-        try o.setGraphOptimizationLevel(.all)
-        session = try ORTSession(env: env, modelPath: url.path, sessionOptions: o)
-    }
-
-    func run(_ inputs: [String: [Float]], outputs: [String]) throws -> [[Float]] {
-        lock.lock()
-        defer { lock.unlock() }
-        let values = try inputs.mapValues { a in
-            try ORTValue(tensorData: a.withUnsafeBytes { NSMutableData(bytes: $0.baseAddress!, length: $0.count) },
-                         elementType: .float, shape: [NSNumber(value: a.count)])
-        }
-        let out = try session.run(withInputs: values, outputNames: Set(outputs), runOptions: nil)
-        return try outputs.map { name in
-            guard let v = out[name] else { throw CocoaError(.coderValueNotFound) }
-            let d = try v.tensorData() as Data
-            return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        }
-    }
-}
 
 enum ChorusHost {
     static let changed = Notification.Name("ChorusChanged")
@@ -52,8 +20,8 @@ enum ChorusHost {
         for s in [SceneSound.crowd, .fan] {
             SceneMixer.recordings[s] = try SpeechEngine.loadSamples(folder.appendingPathComponent("\(s.rawValue).wav"))
         }
-        return Chorus.Files(ear: try ORTNet(folder.appendingPathComponent("ear.onnx")),
-                            cleaner: try ORTNet(folder.appendingPathComponent("cleaner.onnx")),
+        return Chorus.Files(ear: try SmallNet(folder.appendingPathComponent("ear.net")),
+                            cleaner: try SmallNet(folder.appendingPathComponent("cleaner.net")),
                             head: try json(SceneHead.self, "head.json"), voice: try json(VoiceRule.self, "voice.json"),
                             shipped: try json([String: ChorusTally].self, "members.json"))
     }
