@@ -94,12 +94,12 @@ def report(rows):
     table("Tachys (hit = early result reused; miss = redone; full = still talking at release)",
           ["", "n", "share", "release>text", "speech model"],
           [[m, len(g), f"{100 * len(g) / len(rows):.0f}%", cell(g, "release_text"), cell(g, "asr")] for m, g in modes if g])
-    asked = [r for r in rows if r.get("ai") in ("used", "unused", "timeout")]       # logged since 0.9.4.2
+    asked = [r for r in rows if r.get("ai") in ("clean", "used", "unused", "timeout")]       # logged since 0.9.4.2
     if asked:
-        table("AI clean-up (used = its text was kept; unused = failed or turned down; timeout = waited for nothing)",
+        table("AI clean-up (clean = no sentence needed it; used = its text was kept; unused = failed or turned down; timeout = waited for nothing)",
               ["", "n", "share", "clean-up", "head start"],
               [[o, len(g), f"{100 * len(g) / len(asked):.0f}%", cell(g, "cleanup"), cell(g, "ai_head_start")]
-               for o in ("used", "unused", "timeout") for g in [[r for r in asked if r["ai"] == o]] if g])
+               for o in ("clean", "used", "unused", "timeout") for g in [[r for r in asked if r["ai"] == o]] if g])
     stages = ["tail", "mic_stop", "feed", "models_wait", "pipeline", "vad", "asr", "voice_check", "vocab", "cleanup",
               "refocus", "direct", "clipboard", "modifiers"]
     table("Where it goes (vad..cleanup are inside pipeline; refocus..modifiers are inside text>sent)",

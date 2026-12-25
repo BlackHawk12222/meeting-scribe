@@ -206,11 +206,11 @@ enum SelfTest090 {
                                  feedDone: at(2_160), modelsReady: at(2_160), textReady: at(2_300), sent: at(2_350),
                                  inserted: at(2_362), via: "clipboard-read", idle: 6, uptime: 60, modelsReadyAtPress: true,
                                  pressToAudioMs: 71, audioSeconds: 2.1, tachys: "full", quiet: false,
-                                 ai: "used", aiHeadStartMs: 5_400,
+                                 ai: "used", aiWords: 9, aiHeadStartMs: 5_400,
                                  parts: [("asr", 120), ("vocab", nil)], method: "pasted", app: "com.example.app")
         let d = dt.detail
         for want in ["kind=warm", "press_audio=71", "hold=2000", "release_text=300", "text_sent=50", "sent_inserted=12",
-                     "tail=150", "pipeline=140", "asr=120", "vocab=na", "tachys=full",
+                     "tail=150", "pipeline=140", "asr=120", "vocab=na", "tachys=full", "ai_words=9",
                      "ai=used", "ai_head_start=5400"] where !d.split(separator: " ").contains(Substring(want)) {
             f.append("Dictation timing line: no \(want) in \(d)")
         }

@@ -14,8 +14,9 @@ enum FocusedCleanup {
     static let corrections = ["no wait", "wait no", "wait actually", "actually no", "no actually", "no sorry", "sorry no",
                               "sorry i mean", "i mean", "i meant", "scratch that", "strike that", "delete that", "never mind",
                               "nevermind", "or rather", "let me rephrase", "let me start over", "let me restart", "correction"]
-    /// Fillers only when set off by commas: "it was, like, huge" but not "I like it".
-    private static let reAside = try! NSRegularExpression(pattern: "(?i)(^|, *)(like|you know|sorry|well|basically|literally)( *,|[.!?]? *$)")
+    /// Fillers only when set off by commas: "it was, like, huge" but not "I like it". "Well," and
+    /// "Basically," are your own words and stay.
+    private static let reAside = try! NSRegularExpression(pattern: "(?i)(?:(?:^|, *)(?:like|you know)|, *sorry)(?: *,|[.!?]? *$)")
     private static let reDoubled = try! NSRegularExpression(pattern: "(?i)(?<![\\p{L}'’])([\\p{L}'’]+),? \\1(?![\\p{L}'’])")
     /// Correct or meant when said twice.
     static let doubledOK: Set<String> = ["that", "had", "very", "really", "so", "no", "yes", "yeah", "bye", "ha", "much", "many", "is", "you"]

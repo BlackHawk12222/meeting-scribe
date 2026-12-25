@@ -50,6 +50,8 @@ enum SelfTest072 {
         // Chorus: the head model, the sound cleaner, the mic rule and one practice run.
         let ch = await SelfTest.chorusTest()
         out["chorus"] = ch.0; failures += ch.1
+        let fc = await FocusedCleanupCheck.run()
+        out["focused_cleanup"] = fc.report; failures += fc.failures
         SelfTest.mark("chorus done")
         // 0.7.3: "Name voices" editor (range assign, voiceprint learning, Vocabulary, Space key).
         let ve = await MainActor.run { SelfTest073.voiceEditorCheck() }
