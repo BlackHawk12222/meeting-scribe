@@ -21,8 +21,10 @@ final class SoundLabModel: ObservableObject {
     enum Which { case mixed, cleaned }
     struct Result {
         var heard: String
-        var plain: String, cleaned: String?
-        var before: Double, after: Double?
+        var plain: String
+        var cleaned: String? = nil
+        var before: Double
+        var after: Double? = nil
     }
 
     private var voice: [Float] = []
