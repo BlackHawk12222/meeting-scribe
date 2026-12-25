@@ -277,6 +277,12 @@ enum TextCleanup {
         AppleIntelligence.prepare(instructions: instructions, promptPrefix: promptStart)
     }
 
+    /// The model's version of a few sentences (FocusedCleanup.swift checks it), nil when it failed.
+    static func askAI(_ text: String, prepared: AppleIntelligence.Prepared?) async -> String? {
+        await AppleIntelligence.respond(instructions: instructions, prompt: "\(promptStart)\(text)</dictation>",
+                                        prepared: prepared).map(stripWrapping)
+    }
+
     /// Clean with Apple Intelligence if available, otherwise with rules.
     /// Returns the text and which method actually produced it.
     static func clean(_ raw: String, useAI: Bool, removeFillers: Bool,

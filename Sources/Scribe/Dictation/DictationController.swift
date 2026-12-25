@@ -27,11 +27,13 @@ enum Dictation {
         var cleanupSeconds: Double
         /// What Apple Intelligence did, for the TIMING line.
         var ai: AIOutcome = .off
+        /// Words sent to it.
+        var aiWords = 0
     }
 
     /// off = not asked for or not available · short = under aiMinimumSeconds · used = its text was
-    /// kept · unused = it failed or its text was turned down · timeout = aiTimeout ran out first.
-    enum AIOutcome: String, Sendable { case off, short, used, unused, timeout }
+    /// kept · clean = no sentence needed it · unused = it failed or its text was turned down · timeout = aiTimeout ran out first.
+    enum AIOutcome: String, Sendable { case off, short, clean, used, unused, timeout }
 
     /// Short dictations (under this) never wait for Apple Intelligence: rules only, instant.
     static let aiMinimumSeconds = 8.0
@@ -67,28 +69,20 @@ enum Dictation {
         var text = steps.cleaned
         var method: CleanupMethod = removeFillers ? .rules : .none
         var ai: AIOutcome = .off
+        var aiWords = 0
         if useAI, t.audioSeconds < aiMinimumSeconds { ai = .short }
         if useAI, t.audioSeconds >= aiMinimumSeconds, !t.text.isEmpty, AppleIntelligence.isAvailable {
-            // Race Apple Intelligence against a timer: the paste never waits longer than aiTimeout.
-            let raw = steps.heard
-            let smart: (String, CleanupMethod)? = await withTaskGroup(of: (String, CleanupMethod)?.self) { group in
-                group.addTask {
-                    // Awaited here, not earlier: a short dictation never waits for Apple Intelligence.
-                    await TextCleanup.clean(raw, useAI: true, removeFillers: removeFillers, prepared: await preparedAI?.value)
-                }
-                group.addTask {
-                    try? await Task.sleep(nanoseconds: UInt64(aiTimeout * 1_000_000_000))
-                    return nil
-                }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                return first
+            // Only the sentences that need it, and never longer than aiTimeout (FocusedCleanup.swift).
+            let r = await FocusedCleanup.run(text, timeout: aiTimeout) { part, first in
+                // Awaited here, not earlier: a dictation that needs no model never waits for it.
+                await TextCleanup.askAI(part, prepared: first ? await preparedAI?.value : nil)
             }
-            if let smart { text = Vocabulary.apply(smart.0); method = smart.1 }
-            ai = smart.map { $0.1 == .appleIntelligence ? .used : .unused } ?? .timeout
+            ai = r.ai
+            aiWords = r.sent
+            if r.ai == .used { text = Vocabulary.apply(r.text); method = .appleIntelligence }
         }
         return Result(transcript: t, text: text, heard: steps.heard, method: method,
-                      cleanupSeconds: Date().timeIntervalSince(t0), ai: ai)
+                      cleanupSeconds: Date().timeIntervalSince(t0), ai: ai, aiWords: aiWords)
     }
 
     /// The text steps that need no model, in order: learned fix-ups, "Boost my words"
@@ -514,7 +508,7 @@ final class DictationController: ObservableObject {
                     feedDone: feedDone, modelsReady: modelsReadyAt, textReady: textReady, sent: pt?.sentAt,
                     idle: idleBefore, uptime: keyDown.timeIntervalSince(TachysEngine.processStart),
                     modelsReadyAtPress: readyAtPress, pressToAudioMs: firstAudioMs,
-                    audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet, ai: r.ai.rawValue,
+                    audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet, ai: r.ai.rawValue, aiWords: r.aiWords,
                     aiHeadStartMs: aiPrep.map { modelsReadyAt.timeIntervalSince($0.startedAt) * 1000 },
                     parts: [("chorus", take?.ms), ("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
                             ("voice_check", t.voiceCheck?.addedMs), ("vocab", t.boostSeconds * 1000),
