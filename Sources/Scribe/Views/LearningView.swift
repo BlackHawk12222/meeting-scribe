@@ -1,6 +1,7 @@
 // LearningView.swift
-// 0.7.6 Settings › Learning (Poster design): what Scribe picked up from your fixes.
-//  • two poster tiles: fix-ups on, and minutes of saved speech toward a personal model ("coming later")
+// Settings › Learning (Poster design): what Scribe learned from your voice and your fixes.
+//  • two poster tiles: wrong words in noise with Chorus (your practice runs), and fix-ups on
+//  • Chorus, Your microphones, Sound lab: ChorusView.swift, SoundLabView.swift
 //  • Learned fix-ups: from → to, times seen, on/off switch, delete (Engine/Learning.swift, FixUps)
 //  • Waiting for your OK: suggestions with Approve / Dismiss
 //  • Personal model: the minutes, "Save my corrections" (moved here from Settings › Models), Delete all
@@ -15,6 +16,7 @@ struct LearningSettingsTab: View {
     @State private var seconds = 0.0
     @State private var count = 0
     @State private var confirm = false
+    @StateObject var chorus = ChorusModel()
 
     private var learned: [FixUpRule] { rules.filter(\.learned).sorted { $0.lastSeen > $1.lastSeen } }
     private var waiting: [FixUpRule] {
@@ -27,16 +29,15 @@ struct LearningSettingsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             HStack(spacing: 14) {
+                ChorusTile(model: chorus)
                 PosterTile(color: Night.posterGreen, label: "Fix-ups on", value: "\(learned.filter(\.enabled).count)",
                            caption: waiting.isEmpty ? "Nothing waiting for you" : "\(waiting.count) waiting for your OK",
                            height: Night.tileHeightCompact, valueSize: 54) {
                     Image(systemName: "sparkles").font(.system(size: 20, weight: .semibold))
                 }
-                PosterTile(color: Night.posterIndigo, label: "Your saved speech", value: "\(minutes)", unit: "of \(Int(goal)) min",
-                           caption: "Personal model: coming later", height: Night.tileHeightCompact, valueSize: 54) {
-                    RingGauge(fraction: seconds / 60 / goal, size: 42, line: 5)
-                }
             }
+
+            ChorusCards(model: chorus)
 
             SettingsCard(title: "Learned fix-ups",
                          footer: "Applied right after Scribe hears you, before your Style. A fix turns on after you make the same one twice, or as soon as you approve it. A fix that would change an everyday word always waits for your OK. Deleting one stops Scribe from learning it again.") {
@@ -88,7 +89,7 @@ struct LearningSettingsTab: View {
             }
 
             SettingsCard(title: "Personal model",
-                         footer: "Off by default. When on, the audio of each dictation is kept on this Mac for a while, and when you fix a dictation or a transcript line, its clip and your corrected text are saved together in Application Support › Scribe › Corrections. Nothing is uploaded. A personal speech model trained on these clips is coming later; it doesn't exist yet, and today Scribe learns only the text fix-ups above.") {
+                         footer: "Off by default. When on, the audio of each dictation is kept on this Mac for a while, and when you fix a dictation or a transcript line, its clip and your corrected text are saved together in Application Support › Scribe › Corrections. Nothing is uploaded. A personal speech model trained on these clips is coming later; it doesn't exist yet.") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(progressLine).font(.system(size: 14.5, weight: .medium)).foregroundStyle(Night.text)
                     CapsuleProgress(fraction: seconds / 60 / goal, count: 40)
@@ -103,12 +104,13 @@ struct LearningSettingsTab: View {
                     Spacer()
                     Button("Delete all…") { confirm = true }
                         .buttonStyle(NightButtonStyle(kind: .danger))
-                        .disabled(count == 0 && rules.isEmpty && !saveCorrections)
+                        .disabled(count == 0 && rules.isEmpty && !saveCorrections && chorus.state == ChorusState())
                 }
                 .padding(.horizontal, Night.rowPaddingH).padding(.vertical, Night.rowPaddingV)
             }
         }
-        .onAppear(perform: reload)
+        .onAppear { reload(); chorus.reload() }
+        .onReceive(NotificationCenter.default.publisher(for: ChorusHost.changed)) { _ in chorus.reload() }
         .onChange(of: store.learnedToast) { _, _ in reload() }
         .onChange(of: saveCorrections) { _, v in
             if !v { try? FileManager.default.removeItem(at: CorrectionStore.pending(store.folder)) }
@@ -118,12 +120,16 @@ struct LearningSettingsTab: View {
                 CorrectionStore.deleteAll(store.folder)
                 FixUps.deleteAll()
                 AppLog.log("learning: deleted all (fix-ups and saved corrections)")
-                Task { await store.prepareVocabularyBoost() }
+                Task {
+                    await ChorusHost.ready?.forget()
+                    chorus.reload()
+                    await store.prepareVocabularyBoost()
+                }
                 reload()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes the saved audio clips and texts, every learned fix-up and every suggestion from this Mac. Your dictations, meetings and word list stay.")
+            Text("Removes the saved audio clips and texts, every learned fix-up and suggestion, and everything Chorus learned about your voice and microphones from this Mac. Your dictations, meetings and word list stay.")
         }
     }
 

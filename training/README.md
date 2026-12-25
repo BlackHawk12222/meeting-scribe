@@ -4,6 +4,11 @@ Status: **tools ready, nothing trained yet.** Training needs a rented NVIDIA GPU
 service and a cost, so it waits for the owner's OK. Until a model passes the gate at the end,
 the app ships Parakeet TDT v2 as today, and any Scribe model shows as "Coming soon".
 
+**Chorus** (the head model and its members, `docs/CHORUS.md`) is separate and already runs in the
+app: `scenes.py` mixes one voice with background sounds, `head.py` trains the head, `mic_rule.py`
+the rule that spots other people, `make_ear.py` and `make_cleaner.py` repack the two public models.
+A speech model fine-tuned here for one condition would become that member's own model.
+
 ## Why this works
 
 Scribe's speech model, Parakeet TDT 0.6B v2 (NVIDIA), is licensed **CC-BY-4.0**: Scribe may change

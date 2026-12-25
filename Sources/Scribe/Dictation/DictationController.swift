@@ -142,6 +142,9 @@ final class DictationController: ObservableObject {
     private var sessionEnrolledVoice: [[Float]]?
     /// 0.9.4: your voiceprint for the word-level check (Settings › Only my voice › Skip other voices).
     private var sessionWordCheck: WordVoiceCheck.Request?
+    /// Chorus and the microphone of this recording.
+    private var sessionChorus: Chorus?
+    private var sessionMic: Task<MicDevice?, Never>?
     /// Apple Intelligence, started while you talk (Dictation.aiPrepareAfter). One per recording.
     private var aiPrep: (startedAt: Date, task: Task<AppleIntelligence.Prepared?, Never>)?
     /// 0.9.4: the noise meter said "Too loud here" at any point of this take.
@@ -362,10 +365,18 @@ final class DictationController: ObservableObject {
         let earlyParts = sessionEnrolledVoice == nil && !DictationEngine.current.isWhisper
         let rewarm = !DictationEngine.current.isWhisper
         let voiceGrid = sessionWordCheck != nil
+        // Chorus (Family/Chorus.swift) listens along: which conditions, and cleaning when it helps.
+        let chorus = ChorusHost.active
+        sessionChorus = chorus
+        sessionMic = Task.detached(priority: .utility) { MicDevices.current() }
         liveConsumer = Task.detached(priority: .userInitiated) {
             // 0.8.6: a press after a quiet spell re-warms Parakeet while you talk (not for Whisper).
             await SpeechEngine.shared.liveVadStart(session: mySession, earlyParts: earlyParts, rewarm: rewarm, voiceGrid: voiceGrid)
-            for await chunk in stream { await SpeechEngine.shared.liveVadFeed(chunk) }
+            await chorus?.start(mySession)
+            for await chunk in stream {
+                await SpeechEngine.shared.liveVadFeed(chunk)
+                await chorus?.feed(chunk, mySession)
+            }
         }
         hideWork?.cancel()
         // Remember where you are NOW (app + text box), so the words go there even if focus moves.
@@ -432,6 +443,9 @@ final class DictationController: ObservableObject {
         sessionWordCheck = nil
         let aiPrep = self.aiPrep
         self.aiPrep = nil
+        let chorus = sessionChorus, micTask = sessionMic
+        sessionChorus = nil
+        sessionMic = nil
         Task {
             // Keep listening 150 ms after you let go, so the last sound isn't cut off.
             // Tachys: skipped when you had already stopped talking (≥ 0.4 s of quiet at the end).
@@ -472,8 +486,14 @@ final class DictationController: ObservableObject {
             do {
                 // 0.7.3 Style (Natural / Polished / Exact) + Dictionary replacements: DictationStyle.swift.
                 let style = DictationStyle.current
-                let r = try await Dictation.run(samples: samples, useAI: style.useAI,
-                                                removeFillers: style.removeFillers, live: true,
+                // Chorus: usually hands back the same sound in about a millisecond. When it changed
+                // something, what was prepared while you talked is for the old sound: start fresh.
+                let micDevice = await micTask?.value
+                let take = await chorus?.finish(samples, mySession, mic: micDevice?.uid)
+                let changed = take?.changed == true
+                if changed { await SpeechEngine.shared.liveVadCancel(session: mySession) }
+                let r = try await Dictation.run(samples: take?.samples ?? samples, useAI: style.useAI,
+                                                removeFillers: style.removeFillers, live: !changed,
                                                 session: mySession, enrolledVoice: enrolledVoice, wordCheck: wordCheck,
                                                 preparedAI: aiPrep?.task)
                 guard mySession == session else { return }      // a newer recording started: drop this one
@@ -496,7 +516,7 @@ final class DictationController: ObservableObject {
                     modelsReadyAtPress: readyAtPress, pressToAudioMs: firstAudioMs,
                     audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet, ai: r.ai.rawValue,
                     aiHeadStartMs: aiPrep.map { modelsReadyAt.timeIntervalSince($0.startedAt) * 1000 },
-                    parts: [("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
+                    parts: [("chorus", take?.ms), ("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
                             ("voice_check", t.voiceCheck?.addedMs), ("vocab", t.boostSeconds * 1000),
                             ("cleanup", r.cleanupSeconds * 1000), ("refocus", pt?.refocusMs),
                             ("direct", pt?.directMs), ("clipboard", pt?.clipboardMs), ("modifiers", pt?.modifiersMs)],
@@ -518,6 +538,10 @@ final class DictationController: ObservableObject {
                 // keep this clip locally so a later correction can pair it with the fixed text.
                 if CorrectionStore.enabled, let base = store?.folder {
                     CorrectionStore.keepPending(base, id: entry.id, samples: samples)
+                }
+                if let take, let chorus {
+                    ChorusHost.after(take, chorus: chorus, samples: samples, mic: micDevice, words: !t.text.isEmpty,
+                                     busy: { [weak self] in await self?.isBusyForPractice ?? true })
                 }
                 let releaseMs = Date().timeIntervalSince(released) * 1000
                 Perf.log.info("key release → text inserted: \(releaseMs, format: .fixed(precision: 0))ms")
@@ -565,10 +589,16 @@ final class DictationController: ObservableObject {
         liveConsumer = nil
         if cancel {
             c?.cancel()
-            Task { await SpeechEngine.shared.liveVadCancel() }
+            let chorus = sessionChorus
+            sessionChorus = nil
+            sessionMic = nil
+            Task { await SpeechEngine.shared.liveVadCancel(); await chorus?.cancel() }
         }
         return c
     }
+
+    /// Practice waits while you dictate or record a meeting.
+    private var isBusyForPractice: Bool { state.isBusy || recorder?.isRecording == true }
 
     /// Show a message in the overlay for a moment, then hide it.
     private func flash(_ s: State) {

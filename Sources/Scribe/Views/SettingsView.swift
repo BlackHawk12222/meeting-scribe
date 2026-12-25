@@ -58,7 +58,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .meetings: return "Recording, notes, and where they're saved."
         case .micSetup: return "Add microphones and test what each one hears."
         case .vocabulary: return "Words Scribe should spell your way."
-        case .learning: return "What Scribe picked up from your fixes. It all stays on this Mac."
+        case .learning: return "What Scribe learned from your voice and your fixes. It all stays on this Mac."
         case .models: return "What runs on this Mac."
         case .updates: return "New versions, and who made what."
         case .credits: return "The models, code and fonts Scribe is built on, and their licenses."

@@ -47,6 +47,10 @@ enum SelfTest072 {
         let pw = SelfTest.personalWordsTest()
         out["personal_words"] = pw.0; failures += pw.1
         SelfTest.mark("personal words done")
+        // Chorus: the head model, the sound cleaner, the mic rule and one practice run.
+        let ch = await SelfTest.chorusTest()
+        out["chorus"] = ch.0; failures += ch.1
+        SelfTest.mark("chorus done")
         // 0.7.3: "Name voices" editor (range assign, voiceprint learning, Vocabulary, Space key).
         let ve = await MainActor.run { SelfTest073.voiceEditorCheck() }
         out["voice_editor"] = ve.0; failures += ve.1

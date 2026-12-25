@@ -196,6 +196,14 @@ actor SpeechEngine {
     var isDictationReady: Bool { dictationAsr != nil }
     var isMeetingReady: Bool { asr != nil && diarizers[.auto] != nil }
 
+    /// Chorus practice (Family/Chorus.swift): read one short clip while nobody dictates. Touches
+    /// nothing of a live recording.
+    var isFreeForPractice: Bool { dictationAsr != nil && dictationsRunning == 0 && !liveActive }
+    func readForPractice(_ audio: [Float]) async throws -> String {
+        guard isFreeForPractice, let asr = dictationAsr else { throw EngineError.notReady }
+        return try await Self.transcribeShort(asr, audio)
+    }
+
     /// Load everything (dictation + meeting models). Used by the self-test.
     func prepare(model: SpeechModel = .current,
                  status: @escaping @Sendable (String, Double?) -> Void) async throws {
@@ -477,7 +485,9 @@ actor SpeechEngine {
         grid.on = voiceGrid
     }
 
-    func liveVadCancel() {
+    /// `session`: only if that recording is still the live one (a newer press keeps its own state).
+    func liveVadCancel(session: UUID? = nil) {
+        guard session == nil || session == liveSession else { return }
         liveActive = false
         livePending = []
         liveResults = []

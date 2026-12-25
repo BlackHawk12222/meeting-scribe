@@ -220,6 +220,7 @@ final class Store: ObservableObject {
                 // speaker models still loads them at once: process() doesn't wait).
                 await SpeechEngine.shared.waitForDictationQuiet()
                 await self.prepareVocabularyBoost()
+                ChorusHost.load(store: self.folder)
                 await SpeechEngine.shared.waitForDictationQuiet()
                 _ = await self.prepareMeetingModels()
                 await SpeechEngine.shared.waitForDictationQuiet()

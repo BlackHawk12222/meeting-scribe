@@ -752,6 +752,17 @@ enum Snapshot {
             rule("fluid audio", "FluidAudio", seen: 1, ago: 0.8),
             rule("tamsin", "Tamsin", seen: 1, name: true, ago: 4),
         ]
+        // Chorus with INVENTED practice numbers.
+        func tally(_ wrong: [Int], _ runs: Int) -> ChorusTally { ChorusTally(words: 100 * runs, wrong: wrong.map { $0 * runs }, runs: runs) }
+        var cs = ChorusState()
+        cs.heard = ["quiet": 41, "crowd": 9, "steady": 6, "outdoors": 2]
+        cs.practice = ["crowd": tally([22, 13, 14], 4), "steady": tally([18, 11, 12], 4), "outdoors": tally([7, 6, 6], 3)]
+        cs.mics = ["a": MicProfile(name: "MacBook Pro Microphone", center: [], takes: 48), "b": MicProfile(name: "USB Microphone", center: [], takes: 10)]
+        cs.othersSkipped = 3
+        cs.last = .init(condition: "crowd", sure: 0.93, strength: 0.6, date: base)
+        ChorusModel.sample = (cs, ["crowd": tally([18, 10, 11], 1), "steady": tally([35, 20, 21], 1), "outdoors": tally([7, 6, 6], 1),
+                                   "wind": tally([3, 3, 3], 1), "echo": tally([5, 5, 6], 1)])
+        defer { ChorusModel.sample = nil }
         CorrectionStore.enabled = true
         let folder = CorrectionStore.folder(store.folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -769,7 +780,7 @@ enum Snapshot {
                                         name: dark ? "P15b_settings_learning_dark" : "P15_settings_learning_light",
                                         dir: dir, dark: dark, chrome: true)
             // The whole page (taller than the runner's screen): borderless, drawn offscreen.
-            made += await capture(env(ContentView(section: .settings, settingsPane: .learning)), size: NSSize(width: 1200, height: 1560),
+            made += await capture(env(ContentView(section: .settings, settingsPane: .learning)), size: NSSize(width: 1200, height: 2560),
                                   name: dark ? "P15d_settings_learning_full_dark" : "P15c_settings_learning_full_light",
                                   dir: dir, titled: false, dark: dark)
         }

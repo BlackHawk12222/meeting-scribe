@@ -5,3 +5,4 @@ DerivedData/
 *.zip
 *.dmg
 .DS_Store
+__pycache__/
