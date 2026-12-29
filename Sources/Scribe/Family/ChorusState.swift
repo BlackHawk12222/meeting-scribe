@@ -108,8 +108,12 @@ struct ChorusState: Codable, Sendable, Equatable {
 }
 
 enum ChorusSettings {
+    /// Off until you turn it on: Chorus trains, and dictation gets the sound exactly as recorded.
+    static let applyKey = "chorusApply"
+    static var apply: Bool { UserDefaults.standard.bool(forKey: applyKey) }
+    /// The old "Use Chorus" switch (0.9.5.0). Someone who turned it off gets no training either.
     static let onKey = "chorusOn", practiceKey = "chorusPractice", othersKey = "chorusOthers"
     static var on: Bool { UserDefaults.standard.object(forKey: onKey) as? Bool ?? true }
-    static var practice: Bool { UserDefaults.standard.object(forKey: practiceKey) as? Bool ?? true }
+    static var practice: Bool { UserDefaults.standard.object(forKey: practiceKey) as? Bool ?? on }
     static var others: Bool { UserDefaults.standard.object(forKey: othersKey) as? Bool ?? true }
 }

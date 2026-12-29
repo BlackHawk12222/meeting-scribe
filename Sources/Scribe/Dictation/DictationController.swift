@@ -509,6 +509,7 @@ final class DictationController: ObservableObject {
                     idle: idleBefore, uptime: keyDown.timeIntervalSince(TachysEngine.processStart),
                     modelsReadyAtPress: readyAtPress, pressToAudioMs: firstAudioMs,
                     audioSeconds: t.audioSeconds, tachys: t.tachys, quiet: quiet, ai: r.ai.rawValue, aiWords: r.aiWords,
+                    heardWords: TextCleanup.words(t.text).count, textWords: TextCleanup.words(finalText).count,
                     aiHeadStartMs: aiPrep.map { modelsReadyAt.timeIntervalSince($0.startedAt) * 1000 },
                     parts: [("chorus", take?.ms), ("vad", t.vadSeconds * 1000), ("asr", t.asrSeconds * 1000),
                             ("voice_check", t.voiceCheck?.addedMs), ("vocab", t.boostSeconds * 1000),

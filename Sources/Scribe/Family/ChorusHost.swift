@@ -9,8 +9,8 @@ enum ChorusHost {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var loaded: Chorus?
 
-    /// The family, or nil while it loads, when it failed to, or when it is switched off.
-    static var active: Chorus? { ChorusSettings.on ? ready : nil }
+    /// The family, or nil while it loads, when it failed to, or when it neither trains nor cleans.
+    static var active: Chorus? { ChorusSettings.apply || ChorusSettings.practice ? ready : nil }
     static var ready: Chorus? { lock.withLock { loaded } }
 
     static func files(_ folder: URL) throws -> Chorus.Files {

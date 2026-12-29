@@ -55,13 +55,51 @@ enum FocusedCleanup {
         return out
     }
 
-    /// The model must have tidied this span, not answered it or dropped it.
+    /// Markers that also start ordinary sentences ("I mean, we can fix it"): they may only undo
+    /// words of their own sentence.
+    static let mild: Set<String> = ["i mean", "i meant", "never mind", "nevermind", "correction", "sorry i mean"]
+    /// How many words before a marker a correction may take back.
+    static let takesBack = 6
+
+    /// Word by word: which ones the model may leave out. Everything else must still be there.
+    static func droppable(_ text: String) -> (words: [String], may: [Bool]) {
+        var words: [String] = [], may: [Bool] = []
+        for s in sentences(text.replacingOccurrences(of: "’", with: "'")) {
+            let own = TextCleanup.words(s), start = words.count
+            words += own
+            may += own.map { _ in false }
+            for i in own.indices.dropFirst() where own[i] == own[i - 1] && !doubledOK.contains(own[i]) { may[start + i] = true }
+            for m in reAside.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+                let before = TextCleanup.words((s as NSString).substring(to: m.range.location)).count
+                let n = TextCleanup.words((s as NSString).substring(with: m.range)).count
+                for i in before..<min(before + n, own.count) { may[start + i] = true }
+            }
+            for c in corrections {
+                let marker = c.split(separator: " ").map(String.init)
+                guard own.count >= marker.count else { continue }
+                for i in 0...(own.count - marker.count) where Array(own[i..<i + marker.count]) == marker {
+                    let from = max(mild.contains(c) ? start : 0, start + i - takesBack)
+                    for k in from..<(start + i + marker.count) { may[k] = true }
+                }
+            }
+        }
+        return (words, may)
+    }
+
+    /// The model may only leave out a correction, a filler or a doubled word, and add nothing.
+    /// One lost word that you meant is worse than an "um" that stays.
     static func acceptable(original: String, cleaned: String) -> Bool {
-        let a = TextCleanup.words(original), b = TextCleanup.words(cleaned)
-        guard !a.isEmpty, !b.isEmpty else { return false }
-        let said = Set(a)
-        let kept = Double(b.filter { said.contains($0) }.count) / Double(b.count)
-        return kept >= 0.8 && Double(b.count) >= 0.25 * Double(a.count) && b.count <= a.count + 1
+        let (a, may) = droppable(original), b = TextCleanup.words(cleaned.replacingOccurrences(of: "’", with: "'"))
+        guard !a.isEmpty, !b.isEmpty, b.count <= a.count else { return false }
+        // Can `b` be made from `a` by leaving out droppable words only?
+        var reach = [Bool](repeating: false, count: b.count + 1)
+        reach[0] = true
+        for i in a.indices {
+            for j in stride(from: b.count, through: 0, by: -1) {
+                reach[j] = (may[i] && reach[j]) || (j > 0 && reach[j - 1] && b[j - 1] == a[i])
+            }
+        }
+        return reach[b.count]
     }
 
     struct Outcome: Sendable {

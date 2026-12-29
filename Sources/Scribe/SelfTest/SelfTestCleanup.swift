@@ -24,6 +24,21 @@ enum FocusedCleanupCheck {
                   "Sorry, I'm late.", "It had had problems.", "Wait for me at the door.", "We can't meet, and I'm fine with it."] {
             check(!FocusedCleanup.needsModel(s), "should not be sent: \(s)")
         }
+        for (said, model, ok) in [
+            ("Let's meet at 5, no wait, at 6.", "Let's meet at 6.", true),
+            ("Meet at 5. No wait. At 6.", "Meet at 6.", true),
+            ("I want the red one, I mean, the blue one.", "I want the blue one.", true),
+            ("It was, like, huge.", "It was huge.", true),
+            ("We need the the red one.", "We need the red one.", true),
+            ("The motor is broken. I mean, we can fix it.", "The motor is broken. We can fix it.", true),
+            ("The motor is broken. I mean, we can fix it.", "We can fix it.", false),
+            ("Bring the battery and the charger. It was, like, huge.", "Bring the battery. It was huge.", false),
+            ("Let's meet at 5, no wait, at 6 by the door.", "Let's meet at 6.", false),
+            ("You know, I really think we should go.", "I think we should go.", false),
+            ("We need the the red one.", "We need a red one.", false),
+        ] {
+            check(FocusedCleanup.acceptable(original: said, cleaned: model) == ok, "\(said) → \(model) should be \(ok ? "kept" : "turned down")")
+        }
         let long = "First, a plain sentence. Is it? Yes! Version 2.5 is out. no end here"
         check(FocusedCleanup.sentences(long).joined(separator: " ") == long, "sentences must join to the same text")
         check(FocusedCleanup.sentences(long).count == 5, "sentence count \(FocusedCleanup.sentences(long).count)")

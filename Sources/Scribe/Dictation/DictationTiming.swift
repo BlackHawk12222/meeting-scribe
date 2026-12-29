@@ -53,6 +53,8 @@ struct DictationTiming: Sendable {
     var ai = "na"
     /// Words sent to it (0 = none needed it, or it wasn't asked).
     var aiWords = 0
+    /// Words the speech model heard, and words in the text that went in. Counts only.
+    var heardWords = 0, textWords = 0
     /// How long before the text stage Apple Intelligence was started (nil = not started early).
     var aiHeadStartMs: Double?
 
@@ -85,7 +87,7 @@ struct DictationTiming: Sendable {
             ("hold", Self.ms(pressed, released)),
             ("audio_s", String(format: "%.1f", audioSeconds)),
             ("tachys", tachys), ("quiet", quiet ? "yes" : "no"),
-            ("ai", ai), ("ai_words", String(aiWords)), ("ai_head_start", aiHeadStartMs.map { String(Int($0.rounded())) } ?? "na"),
+            ("ai", ai), ("ai_words", String(aiWords)), ("heard", String(heardWords)), ("typed", String(textWords)), ("ai_head_start", aiHeadStartMs.map { String(Int($0.rounded())) } ?? "na"),
             ("release_text", Self.ms(released, textReady)),
             ("text_sent", sent.map { Self.ms(textReady, $0) } ?? "na"),
             ("sent_inserted", landed), ("via", how),

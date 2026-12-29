@@ -1,5 +1,8 @@
 # Chorus: a head model and its members
 
+Since 0.9.5.2 Chorus only trains by default: dictation gets the sound as recorded unless "Use Chorus on
+dictations" (Settings > Learning) is on. What follows describes it switched on.
+
 Chorus works out where you are and hands your voice to the member for that place. It learns from
 your own dictations, on your Mac. Code: `Sources/Scribe/Family/`. Models: `Resources/Family/`.
 Settings › Learning shows it; the Sound lab there lets you mix your voice with noise.

@@ -45,8 +45,8 @@ enum ChorusCheck {
         } else { fail.append("chorus: the cleaner did not run") }
 
         let file = folder.appendingPathComponent("chorus.json")
-        let chorus = Chorus(files: files, file: file)
-        func live(_ x: [Float]) async -> Chorus.Take {
+        let chorus = Chorus(files: files, file: file, apply: { true })
+        func live(_ x: [Float], _ chorus: Chorus) async -> Chorus.Take {
             let id = UUID()
             await chorus.start(id)
             for a in stride(from: 0, to: x.count, by: 1_600) {
@@ -55,7 +55,7 @@ enum ChorusCheck {
             }
             return await chorus.finish(x, id, mic: "test")
         }
-        let quietTake = await live(voice), crowdTake = await live(crowd)
+        let quietTake = await live(voice, chorus), crowdTake = await live(crowd, chorus)
         r["live_quiet"] = quietTake.summary
         r["live_crowd"] = crowdTake.summary
         if quietTake.changed || quietTake.samples != voice { fail.append("chorus: a clean take was changed (\(quietTake.summary))") }
@@ -79,6 +79,13 @@ enum ChorusCheck {
         r["other_voice"] = ["left_out_seconds": Double(inFar) / 16_000, "of": Double(far.count) / 16_000, "yours_lost_seconds": Double(total - inFar) / 16_000]
         if inFar * 2 < far.count { fail.append("chorus: only \(inFar / 16) of \(far.count / 16) ms of another voice left out") }
         if total - inFar > 16_000 { fail.append("chorus: \((total - inFar) / 16) ms of your own voice left out") }
+
+        // Only training (how it ships): it knows you by now, and still hands every sound back untouched.
+        let trainer = Chorus(files: files, file: file, apply: { false })
+        for (name, x) in [("crowd", crowd), ("other voice", talk)] {
+            let take = await live(x, trainer)
+            if take.changed || take.samples != x || take.condition == nil { fail.append("chorus: while only training it changed the \(name) take (\(take.summary))") }
+        }
 
         let t = Date()
         let m = await chorus.practise(voice, seed: 11, read: read, free: { true })

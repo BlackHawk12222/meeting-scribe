@@ -61,19 +61,18 @@ struct ChorusTile: View {
 
 struct ChorusCards: View {
     @ObservedObject var model: ChorusModel
-    @AppStorage(ChorusSettings.onKey) private var on = true
-    @AppStorage(ChorusSettings.practiceKey) private var practice = true
+    @AppStorage(ChorusSettings.applyKey) private var on = false
+    @AppStorage(ChorusSettings.practiceKey) private var practice = ChorusSettings.on
     @AppStorage(ChorusSettings.othersKey) private var others = true
     @State private var lab = false
 
     var body: some View {
         Group {
             SettingsCard(title: "Chorus",
-                         footer: "Chorus is a family. The head listens while you talk, works out where you are, and hands your voice to the member for that place, which cleans the sound before Scribe's speech model reads it. After a clear dictation, Chorus mixes noise into it, tries again, and keeps what gives your voice the fewest wrong words. The audio is thrown away after that; only the counts are kept, on this Mac.") {
-                ToggleRow(title: "Use Chorus", detail: headLine, isOn: $on)
+                         footer: "Chorus is a family. The head listens while you talk, works out where you are, and hands your voice to the member for that place, which can clean the sound before Scribe's speech model reads it. That part is off until you turn it on, because it can cost words. After a clear dictation, Chorus mixes noise into it, tries again, and keeps what gives your voice the fewest wrong words. The audio is thrown away after that; only the counts are kept, on this Mac.") {
+                ToggleRow(title: "Use Chorus on dictations", detail: on ? headLine : "Off: it only trains, and your sound is used as recorded", isOn: $on)
                 NightDivider()
                 ToggleRow(title: "Practise after dictations", detail: "Trains on your voice in the background. Pauses in Low Power Mode", isOn: $practice)
-                    .disabled(!on)
                 ForEach(model.rows) { r in
                     NightDivider()
                     row(r)

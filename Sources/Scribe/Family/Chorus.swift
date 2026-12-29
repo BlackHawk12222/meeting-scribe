@@ -65,7 +65,11 @@ actor Chorus {
     static let longestWait = 350.0
     static let longest = 120 * SceneMixer.rate
 
-    init(files: Files, file: URL?) {
+    /// false = only listen and learn; the sound is handed back untouched.
+    private let apply: @Sendable () -> Bool
+
+    init(files: Files, file: URL?, apply: @escaping @Sendable () -> Bool = { ChorusSettings.apply }) {
+        self.apply = apply
         self.files = files
         self.file = file
         if let file, let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(ChorusState.self, from: d) { state = s }
@@ -117,7 +121,7 @@ actor Chorus {
             let g = 0.1 / max(SceneMixer.voiceLevel(recent), 1e-6)
             heard.add(try files.ear.run(["sound": audio[earAt..<earAt + SceneHead.piece].map { $0 * g }], outputs: ["ear"])[0])
             earAt += SceneHead.every
-            if cleaner == nil, let a = files.head.answer(heard), pick(a).strength > 0 {
+            if cleaner == nil, apply(), let a = files.head.answer(heard), pick(a).strength > 0 {
                 cleaner = SoundCleaner(net: files.cleaner, stateSize: files.cleanerState)
             }
             return true
@@ -148,10 +152,11 @@ actor Chorus {
         if let a = files.head.answer(heard) { (take.condition, take.sure, s) = pick(a) }
         let looks = VoiceLooks(spectrum)
         take.gapDB = looks.gapDB
-        if ChorusSettings.others {
+        let apply = self.apply()
+        if apply, ChorusSettings.others {
             take.others = looks.others(files.voice, profile: mic.flatMap { state.mics[$0] }, total: samples.count)
         }
-        if s > 0, var c = cleaner, cleanAt <= samples.count,
+        if apply, s > 0, var c = cleaner, cleanAt <= samples.count,
            Double((samples.count - cleanAt) / SoundCleaner.hop + 5) * cost <= Self.longestWait,
            (try? c.add(Array(samples[cleanAt...]))) != nil, let clean = try? c.finish(total: samples.count) {
             take.samples = SoundCleaner.mix(samples, clean, strength: s)
